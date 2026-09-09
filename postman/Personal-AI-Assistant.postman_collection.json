@@ -1,0 +1,388 @@
+{
+  "info": {
+    "name": "Personal AI Assistant Backend",
+    "description": "REST endpoints for the personal AI assistant backend (frontend + notifications, no WhatsApp). Import alongside the companion environment file.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "goalId",
+      "value": ""
+    },
+    {
+      "key": "taskId",
+      "value": ""
+    },
+    {
+      "key": "notificationId",
+      "value": ""
+    },
+    {
+      "key": "sessionId",
+      "value": "demo-session-1"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health check",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/health"
+      }
+    },
+    {
+      "name": "Goals",
+      "item": [
+        {
+          "name": "Create goal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) { pm.collectionVariables.set('goalId', pm.response.json()._id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/goals",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Get more GTS orders\",\n  \"definitionOfDone\": \"Signed orders from at least 5 new sports teams\",\n  \"weight\": \"High\",\n  \"timeframeEnd\": \"2026-09-30T00:00:00.000Z\",\n  \"source\": \"explicit\"\n}"
+            }
+          }
+        },
+        {
+          "name": "List goals",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/goals?status=active"
+          }
+        },
+        {
+          "name": "Update goal weight (user-confirmed)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/goals/{{goalId}}/weight",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"weight\": \"Medium\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Set goal status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/goals/{{goalId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"completed\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Tasks",
+      "item": [
+        {
+          "name": "Create task (linked to goal)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) { pm.collectionVariables.set('taskId', pm.response.json()._id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Contact 10 potential sports teams\",\n  \"goalId\": \"{{goalId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Create standalone task (no goal)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Renew domain\"\n}"
+            }
+          }
+        },
+        {
+          "name": "List pending tasks",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/tasks/pending"
+          }
+        },
+        {
+          "name": "Get today's top task",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/tasks/top"
+          }
+        },
+        {
+          "name": "Get full ranked list",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/tasks/ranked"
+          }
+        },
+        {
+          "name": "Update task status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"done\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Capacity",
+      "item": [
+        {
+          "name": "Set today's capacity",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/capacity/today",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"hours\": 3\n}"
+            }
+          }
+        },
+        {
+          "name": "Get today's capacity",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/capacity/today"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Messages",
+      "item": [
+        {
+          "name": "Send message \u2014 status update",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Done, I contacted all 10 teams.\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message \u2014 interruption",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"I have a customer order that needs to be delivered tomorrow.\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message \u2014 new goal/thought",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"This month I also want to improve my website.\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message \u2014 reschedule",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Move the website task to tomorrow.\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message \u2014 ambiguous (should ask for clarification)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"hmm ok\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "List notifications",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/notifications"
+          }
+        },
+        {
+          "name": "List unread only",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/notifications?unreadOnly=true"
+          }
+        },
+        {
+          "name": "Mark one read",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/api/notifications/{{notificationId}}/read"
+          }
+        },
+        {
+          "name": "Mark all read",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/api/notifications/read-all"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reviews",
+      "item": [
+        {
+          "name": "Trigger evening review",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/reviews/evening"
+          }
+        },
+        {
+          "name": "Trigger weekly review",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/reviews/weekly"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sessions",
+      "item": [
+        {
+          "name": "List sessions",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/sessions"
+          }
+        },
+        {
+          "name": "Delete session",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/sessions/{{sessionId}}"
+          }
+        }
+      ]
+    }
+  ]
+}
