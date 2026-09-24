@@ -1,5 +1,5 @@
 // The core scoring formula from the design doc, Section 2:
-//   score = (goal_weight * task_impact * urgency_multiplier) / effort
+//   score = (goal_weight * task_impact * urgency_multiplier) / effort_minutes
 //
 // Capacity filters the ranked list rather than being folded into the
 // score itself -- a high-score task that doesn't fit today's available
@@ -19,10 +19,10 @@ function urgencyMultiplier(deadline) {
 function scoreTask(task, goal) {
   const goalWeightValue = goal ? WEIGHT_MAP[goal.weight] : STANDALONE_DEFAULT_WEIGHT;
   const impact = task.impact || 3; // default mid estimate if not yet set
-  const effort = task.effort || 1;
+  const effortMinutes = task.effortMinutes || 60;
   const urgency = urgencyMultiplier(task.deadline);
 
-  return (goalWeightValue * impact * urgency) / effort;
+  return (goalWeightValue * impact * urgency) / effortMinutes;
 }
 
 // tasks: array of Task docs, goalsById: Map<goalId, Goal doc>, capacityHours: number
@@ -38,7 +38,8 @@ function rankTasks(tasks, goalsById, capacityHours) {
   if (capacityHours == null) return scored;
 
   // Return the highest-scoring task(s) that actually fit today's capacity.
-  return scored.filter((s) => (s.task.effort || 1) <= capacityHours);
+  const capacityMinutes = capacityHours * 60;
+  return scored.filter((s) => (s.task.effortMinutes || 60) <= capacityMinutes);
 }
 
 function getTopTask(tasks, goalsById, capacityHours) {

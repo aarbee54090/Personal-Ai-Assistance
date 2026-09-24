@@ -52,4 +52,36 @@ async function recordInterruption(goalOrDomain) {
   return pattern;
 }
 
-module.exports = { checkRescheduleThreshold, checkStaleGoals, recordInterruption };
+// Called after a task is marked done. A completed task's outstanding
+// reschedule pattern is no longer a live concern -- resolve it rather than
+// letting it surface after the fact as if the task were still stalling.
+async function recordCompletion(task) {
+  await Pattern.updateMany(
+    { type: 'reschedule', taskId: task._id, surfaced: false },
+    { $set: { surfaced: true, resolvedAction: 'completed' } }
+  );
+}
+
+// Read-only lookups for the planner (dailyPlanner.js) to turn an observed
+// pattern into an actual scheduling decision, e.g. "you keep rescheduling
+// this" -> "so schedule it earlier today". Deliberately just returns ids;
+// the planner decides what to do with them, this module still never
+// mutates a Task/Goal itself.
+async function getEscalatedTaskIds() {
+  const patterns = await Pattern.find({ type: 'reschedule', surfaced: false, taskId: { $ne: null } });
+  return new Set(patterns.map((p) => String(p.taskId)));
+}
+
+async function getEscalatedGoalIds() {
+  const patterns = await Pattern.find({ type: 'stale_goal', surfaced: false, goalId: { $ne: null } });
+  return new Set(patterns.map((p) => String(p.goalId)));
+}
+
+module.exports = {
+  checkRescheduleThreshold,
+  checkStaleGoals,
+  recordInterruption,
+  recordCompletion,
+  getEscalatedTaskIds,
+  getEscalatedGoalIds,
+};

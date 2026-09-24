@@ -1,8 +1,5 @@
 const Capacity = require('../models/Capacity');
-
-function todayKey() {
-  return new Date().toISOString().slice(0, 10); // 'YYYY-MM-DD'
-}
+const { todayDateString: todayKey } = require('../utils/today');
 
 exports.setToday = async (req, res, next) => {
   try {

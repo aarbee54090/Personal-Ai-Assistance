@@ -4,6 +4,7 @@ const Goal = require('../models/Goal');
 const Capacity = require('../models/Capacity');
 const { getTopTask } = require('../services/priorityEngine');
 const { sendReminder } = require('../services/notificationService');
+const { todayDateString } = require('../utils/today');
 const env = require('../config/env');
 
 // Checks pending tasks periodically and nudges the current top task --
@@ -12,7 +13,7 @@ const env = require('../config/env');
 // set via the frontend, instead of a WhatsApp-reported value.
 function scheduleReminderCheck() {
   cron.schedule('0 * * * *', async () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayDateString();
     const [tasks, goals, capacity] = await Promise.all([
       Task.find({ status: 'pending' }),
       Goal.find({ status: 'active' }),

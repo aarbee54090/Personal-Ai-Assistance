@@ -3,22 +3,83 @@ const Goal = require('../models/Goal');
 const Capacity = require('../models/Capacity');
 const { estimateImpactAndEffort } = require('../services/aiEstimationService');
 const { getTopTask, rankTasks } = require('../services/priorityEngine');
+const { generateTodaysInstances } = require('../services/recurrenceService');
+const patternObserver = require('../services/patternObserver');
+const scheduleService = require('../services/planner/scheduleService');
+const { todayDateString } = require('../utils/today');
 
+// impact/effortMinutes are optional -- if either is omitted, the AI fills in
+// just what's missing (matching prior behavior when neither was supplied).
+// Supply both yourself for a fully manual task with no AI call at all.
+//
+// `recurrence` mirrors what the chat's recurring_task intent already does
+// (services/recurrenceService.js): passing { enabled: true, frequency, days }
+// creates a template (status forced to 'template', not ranked/scheduled
+// itself) and immediately generates today's instance if it already
+// qualifies, same as the chat flow.
 exports.createTask = async (req, res, next) => {
   try {
-    const { title, goalId, deadline } = req.body;
+    const { title, goalId, deadline, impact, effortMinutes, energyRequired, status, recurrence } = req.body;
 
     const goal = goalId ? await Goal.findById(goalId) : null;
-    const { impact, effort } = await estimateImpactAndEffort(title, goal);
 
-    const task = await Task.create({ title, goalId: goalId || null, deadline, impact, effort });
+    let finalImpact = impact;
+    let finalEffortMinutes = effortMinutes;
+    let estimateSource = 'user';
+
+    if (finalImpact === undefined || finalEffortMinutes === undefined) {
+      const estimated = await estimateImpactAndEffort(title, goal);
+      if (finalImpact === undefined) finalImpact = estimated.impact;
+      if (finalEffortMinutes === undefined) finalEffortMinutes = estimated.effortMinutes;
+      estimateSource = 'ai';
+    }
+
+    const isRecurring = recurrence && recurrence.enabled;
+
+    const task = await Task.create({
+      title,
+      goalId: goalId || null,
+      deadline,
+      impact: finalImpact,
+      effortMinutes: finalEffortMinutes,
+      energyRequired: energyRequired || null,
+      estimateSource,
+      status: isRecurring ? 'template' : status || 'pending',
+      recurrence: isRecurring ? recurrence : undefined,
+    });
 
     if (goal) {
       goal.lastTouchedAt = new Date();
       await goal.save();
     }
 
+    if (isRecurring) {
+      await generateTodaysInstances();
+      await scheduleService.recalculateForToday();
+    }
+
     res.status(201).json(task);
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.getOne = async (req, res, next) => {
+  try {
+    const task = await Task.findById(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    res.json(task);
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.listAll = async (req, res, next) => {
+  try {
+    const { status } = req.query;
+    const filter = status ? { status } : {};
+    const tasks = await Task.find(filter).sort({ createdAt: -1 });
+    res.json(tasks);
   } catch (err) {
     next(err);
   }
@@ -34,22 +95,39 @@ exports.updateStatus = async (req, res, next) => {
     task.status = status;
     await task.save();
 
+    if (status === 'done') {
+      await patternObserver.recordCompletion(task);
+      await scheduleService.recalculateForToday();
+    } else if (status === 'deferred') {
+      const goal = task.goalId ? await Goal.findById(task.goalId) : null;
+      await patternObserver.checkRescheduleThreshold(task, goal);
+      await scheduleService.recalculateForToday();
+    }
+
     res.json(task);
   } catch (err) {
     next(err);
   }
 };
 
-// General-purpose update -- currently used for reassigning a task's goal
-// (e.g. moving it from standalone to a goal, or between goals) and/or
-// editing its title. Kept separate from updateStatus so status changes
-// stay a single clear action.
+// General-purpose manual edit of any task field. Deliberately excludes
+// `status` -- that stays behind PATCH /:id/status so completion/reschedule
+// side effects (patternObserver, schedule recalculation) can't be bypassed
+// by editing status through here instead.
 exports.updateTask = async (req, res, next) => {
   try {
-    const { title, goalId } = req.body;
+    const { title, goalId, impact, effortMinutes, energyRequired, deadline, fixedStart, fixedEnd, recurrence } =
+      req.body;
     const update = {};
     if (title !== undefined) update.title = title;
     if (goalId !== undefined) update.goalId = goalId || null;
+    if (impact !== undefined) update.impact = impact;
+    if (effortMinutes !== undefined) update.effortMinutes = effortMinutes;
+    if (energyRequired !== undefined) update.energyRequired = energyRequired;
+    if (deadline !== undefined) update.deadline = deadline ? new Date(deadline) : null;
+    if (fixedStart !== undefined) update.fixedStart = fixedStart ? new Date(fixedStart) : null;
+    if (fixedEnd !== undefined) update.fixedEnd = fixedEnd ? new Date(fixedEnd) : null;
+    if (recurrence !== undefined) update.recurrence = recurrence;
 
     const task = await Task.findByIdAndUpdate(req.params.id, update, { new: true });
     if (!task) return res.status(404).json({ error: 'Task not found' });
@@ -57,6 +135,10 @@ exports.updateTask = async (req, res, next) => {
     if (task.goalId) {
       await Goal.findByIdAndUpdate(task.goalId, { lastTouchedAt: new Date() });
     }
+    if (recurrence !== undefined && recurrence.enabled) {
+      await generateTodaysInstances();
+    }
+    await scheduleService.recalculateForToday();
 
     res.json(task);
   } catch (err) {
@@ -66,7 +148,9 @@ exports.updateTask = async (req, res, next) => {
 
 exports.deleteTask = async (req, res, next) => {
   try {
-    await Task.findByIdAndDelete(req.params.id);
+    const task = await Task.findByIdAndDelete(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    await scheduleService.recalculateForToday();
     res.json({ status: 'deleted' });
   } catch (err) {
     next(err);
@@ -84,7 +168,7 @@ exports.listPending = async (req, res, next) => {
 
 exports.getTop = async (req, res, next) => {
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayDateString();
     const [tasks, goals, capacity] = await Promise.all([
       Task.find({ status: 'pending' }),
       Goal.find({ status: 'active' }),
@@ -103,7 +187,7 @@ exports.getTop = async (req, res, next) => {
 
 exports.listRanked = async (req, res, next) => {
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayDateString();
     const [tasks, goals, capacity] = await Promise.all([
       Task.find({ status: 'pending' }),
       Goal.find({ status: 'active' }),

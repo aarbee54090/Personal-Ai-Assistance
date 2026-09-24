@@ -24,6 +24,14 @@
     {
       "key": "sessionId",
       "value": "demo-session-1"
+    },
+    {
+      "key": "noteId",
+      "value": ""
+    },
+    {
+      "key": "transactionId",
+      "value": ""
     }
   ],
   "item": [
@@ -155,6 +163,37 @@
           }
         },
         {
+          "name": "Create task (fully manual, no AI call)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Reply to WhatsApp leads\",\n  \"impact\": 3,\n  \"effortMinutes\": 30,\n  \"energyRequired\": \"low\",\n  \"deadline\": null\n}"
+            }
+          }
+        },
+        {
+          "name": "List ALL tasks (any status)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/tasks"
+          }
+        },
+        {
+          "name": "List tasks by status",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/tasks?status=done"
+          }
+        },
+        {
           "name": "List pending tasks",
           "request": {
             "method": "GET",
@@ -176,6 +215,13 @@
           }
         },
         {
+          "name": "Get one task by id",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}"
+          }
+        },
+        {
           "name": "Update task status",
           "request": {
             "method": "PATCH",
@@ -190,6 +236,30 @@
               "mode": "raw",
               "raw": "{\n  \"status\": \"done\"\n}"
             }
+          }
+        },
+        {
+          "name": "Update task fields (manual edit)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Reply to WhatsApp leads (updated)\",\n  \"impact\": 4,\n  \"effortMinutes\": 45,\n  \"energyRequired\": \"medium\",\n  \"deadline\": \"2026-09-25T00:00:00.000Z\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Delete task",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}"
           }
         }
       ]
@@ -224,10 +294,270 @@
       ]
     },
     {
+      "name": "Schedule",
+      "item": [
+        {
+          "name": "Get today's schedule (read-only)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/schedule/today"
+          }
+        },
+        {
+          "name": "Plan my day (recalculate)",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/schedule/today/recalculate"
+          }
+        },
+        {
+          "name": "Insert fixed commitment (e.g. a meeting)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/schedule/today/fixed-commitment",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Customer meeting\",\n  \"start\": \"2026-09-23T14:00:00\",\n  \"end\": \"2026-09-23T15:00:00\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notes",
+      "item": [
+        {
+          "name": "Create note",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/notes",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Wifi password\",\n  \"content\": \"Home: abc12345\",\n  \"pinned\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) { pm.collectionVariables.set('noteId', pm.response.json()._id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create note (content only -> title = first line)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/notes",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"content\": \"Shopping list\\n- eggs\\n- milk\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) { pm.collectionVariables.set('noteId', pm.response.json()._id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List notes (pinned first)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/notes"
+          }
+        },
+        {
+          "name": "Search notes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/notes?q=wifi"
+          }
+        },
+        {
+          "name": "Get note",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/notes/{{noteId}}"
+          }
+        },
+        {
+          "name": "Update note",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/notes/{{noteId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Wifi password\",\n  \"content\": \"Home: abc12345\\nOffice: xyz999\",\n  \"pinned\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Delete note",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/notes/{{noteId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Finance",
+      "item": [
+        {
+          "name": "Create expense",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/finance/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"expense\",\n  \"amount\": 500,\n  \"category\": \"food\",\n  \"description\": \"Lunch\",\n  \"date\": \"2026-09-24\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) { pm.collectionVariables.set('transactionId', pm.response.json()._id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create income (date defaults to today)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/finance/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"income\",\n  \"amount\": 20000,\n  \"category\": \"salary\",\n  \"description\": \"September salary\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) { pm.collectionVariables.set('transactionId', pm.response.json()._id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List records (this month)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/finance/transactions?month=2026-09"
+          }
+        },
+        {
+          "name": "List records (filter by type)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/finance/transactions?month=2026-09&type=expense"
+          }
+        },
+        {
+          "name": "Get record",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/finance/transactions/{{transactionId}}"
+          }
+        },
+        {
+          "name": "Update record (only fields sent change)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/finance/transactions/{{transactionId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 650\n}"
+            }
+          }
+        },
+        {
+          "name": "Month summary",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/finance/summary?month=2026-09"
+          }
+        },
+        {
+          "name": "Delete record",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/finance/transactions/{{transactionId}}"
+          }
+        }
+      ]
+    },
+    {
       "name": "Messages",
       "item": [
         {
-          "name": "Send message \u2014 status update",
+          "name": "Send message — status update",
           "request": {
             "method": "POST",
             "header": [
@@ -244,7 +574,7 @@
           }
         },
         {
-          "name": "Send message \u2014 interruption",
+          "name": "Send message — interruption",
           "request": {
             "method": "POST",
             "header": [
@@ -261,7 +591,7 @@
           }
         },
         {
-          "name": "Send message \u2014 new goal/thought",
+          "name": "Send message — new goal/thought",
           "request": {
             "method": "POST",
             "header": [
@@ -278,7 +608,7 @@
           }
         },
         {
-          "name": "Send message \u2014 reschedule",
+          "name": "Send message — reschedule",
           "request": {
             "method": "POST",
             "header": [
@@ -295,7 +625,7 @@
           }
         },
         {
-          "name": "Send message \u2014 ambiguous (should ask for clarification)",
+          "name": "Send message — ambiguous (should ask for clarification)",
           "request": {
             "method": "POST",
             "header": [
@@ -308,6 +638,261 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"text\": \"hmm ok\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message — fixed commitment (well-specified)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"I have a customer meeting at 2pm for one hour\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message — fixed commitment (ambiguous duration)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Meeting with a customer around 5\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message — recurring task",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Remind me every weekday to check GTS leads\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message — plan my day",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Please plan my day\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message — delete task (step 1: asks for confirmation)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Delete all my tasks\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send message — delete task (step 2: confirm)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"yes\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: create note",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"note that the gym locker code is 4521\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: append to note",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"add to my gym locker code note: towel locker is 17\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: delete note (asks to confirm)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"delete the gym locker code note\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: log expense",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"spent 450 on lunch today\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: log income (yesterday)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"yesterday I got paid 15000 for a website project\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: correct a record",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"actually the lunch was 500 not 450\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: delete a record (asks to confirm)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"delete the lunch expense\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: confirm a pending delete",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"yes\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: money question",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"how much have I spent this month?\",\n  \"sessionId\": \"{{sessionId}}\"\n}"
             }
           }
         }

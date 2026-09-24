@@ -6,11 +6,33 @@ const taskSchema = new mongoose.Schema(
     // Standalone tasks (no goal) are allowed by design.
     goalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Goal', default: null },
     impact: { type: Number, min: 1, max: 5, default: null },
-    effort: { type: Number, default: null }, // rough size units or hours
+    effortMinutes: { type: Number, default: null },
+    energyRequired: { type: String, enum: ['low', 'medium', 'high'], default: null },
     deadline: { type: Date, default: null },
+    scheduledFor: { type: Date, default: null },
+    // A fixed-time commitment (e.g. a meeting) is not ranked or placed by
+    // the scheduling engine -- it's carved out of availability first, and
+    // everything else is scheduled around it.
+    fixedStart: { type: Date, default: null },
+    fixedEnd: { type: Date, default: null },
+    recurrence: {
+      enabled: { type: Boolean, default: false },
+      frequency: { type: String, enum: ['daily', 'weekly'], default: null },
+      days: { type: [String], default: [] },
+    },
+    // Set on a generated daily instance, pointing back at its recurring
+    // template (status: 'template') -- lets the planner/pattern layer trace
+    // an instance to the rule that spawned it.
+    recurrenceTemplateId: { type: mongoose.Schema.Types.ObjectId, ref: 'Task', default: null },
+    // 'YYYY-MM-DD' the instance was generated for -- makes recurrenceService
+    // idempotent (won't create a second instance if the job runs twice).
+    instanceDate: { type: String, default: null },
     status: {
       type: String,
-      enum: ['pending', 'done', 'skipped', 'deferred'],
+      // 'template' is a recurrence rule, not a real task -- every existing
+      // query in the app filters to status:'pending', so a template is
+      // automatically invisible to ranking/scheduling without touching them.
+      enum: ['pending', 'done', 'skipped', 'deferred', 'template'],
       default: 'pending',
     },
     rescheduleCount: { type: Number, default: 0 },

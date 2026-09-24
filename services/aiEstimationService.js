@@ -9,11 +9,12 @@ const { route } = require('./ai/aiRouter');
 
 const SYSTEM_PROMPT = `You estimate two numbers for a task under a personal productivity system.
 Respond with ONLY a JSON object, no prose, no markdown fences:
-{"impact": 1-5, "effort": <hours, can be fractional>, "confidence": 0.0-1.0}
+{"impact": 1-5, "effortMinutes": <realistic minutes, e.g. 30/60/90/120>, "confidence": 0.0-1.0}
 
 impact = how directly this task moves its stated goal forward (5 = central to the
 goal's definition of done, 1 = barely related).
-effort = a realistic time estimate in hours for a single focused person to complete it.
+effortMinutes = a realistic time estimate in minutes for a single focused person to
+complete it. Round to the nearest 15 minutes.
 confidence = how sure you are in these numbers given the information available.
 If the task or goal context is too vague to estimate responsibly, still return your
 best guess but set confidence low (below 0.5) so the caller knows to double check.`;
@@ -34,7 +35,7 @@ async function estimateImpactAndEffort(taskTitle, goalContext) {
     console.log(`[aiEstimationService] answered by ${provider}/${model}:`, raw);
 
     const parsed = JSON.parse(raw.trim());
-    if (typeof parsed.impact !== 'number' || typeof parsed.effort !== 'number') {
+    if (typeof parsed.impact !== 'number' || typeof parsed.effortMinutes !== 'number') {
       throw new Error('Malformed estimation response');
     }
     return parsed;
@@ -42,7 +43,7 @@ async function estimateImpactAndEffort(taskTitle, goalContext) {
     // Safe degrade: conservative mid-range defaults + low confidence, which
     // shouldAskUser() below will catch and route to a clarifying question.
     console.error('[aiEstimationService] AI call failed:', err.message);
-    return { impact: 3, effort: 1, confidence: 0.3, error: err.message };
+    return { impact: 3, effortMinutes: 60, confidence: 0.3, error: err.message };
   }
 }
 
