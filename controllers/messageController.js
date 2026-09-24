@@ -6,6 +6,8 @@ const Capacity = require('../models/Capacity');
 const Note = require('../models/Note');
 const Transaction = require('../models/Transaction');
 const { currentMonth, monthSummary } = require('../services/financeService');
+const { buildNewsBriefing } = require('../services/news/newsDigest');
+const { CATEGORY_KEYS: NEWS_CATEGORIES } = require('../services/news/taxonomy');
 const { classifyMessage, needsClarification } = require('../services/classifierService');
 const { sendClarification, sendAssistantReply } = require('../services/notificationService');
 const { estimateImpactAndEffort } = require('../services/aiEstimationService');
@@ -220,6 +222,44 @@ function cleanCategory(value) {
   return c || 'other';
 }
 
+const MAX_LISTED_MATCHES = 5;
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Lets chat reach records older than the numbered recent list: the
+// classifier passes whatever details the user mentioned, and this is plain
+// DB matching. Criteria are relaxed one at a time (the day first, since
+// "last Tuesday" is the detail the classifier is most likely to get wrong);
+// the confirmation prompt always shows the actual record, so a loose match
+// can't delete the wrong thing without the user seeing it first.
+async function findTransactionsByDetails(classification) {
+  const criteria = [];
+  const amount = parseAmount(classification.amount);
+  if (amount) criteria.push(['amount', { amount }]);
+  if (['income', 'expense'].includes(classification.financeType)) criteria.push(['type', { type: classification.financeType }]);
+  if (classification.category) criteria.push(['category', { category: cleanCategory(classification.category) }]);
+  const words = String(classification.financeDescription || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+  if (words.length) criteria.push(['description', { description: new RegExp(words.map(escapeRegex).join('|'), 'i') }]);
+  const daysAgo = parseDaysAgo(classification.daysAgo);
+  if (daysAgo !== null) criteria.push(['date', { date: shiftDateString(todayDateString(), -daysAgo) }]);
+
+  const identifying = (keys) => keys.some((k) => ['amount', 'description', 'category'].includes(k));
+  for (const drop of [null, 'date', 'description', 'category']) {
+    const active = criteria.filter(([key]) => key !== drop);
+    if (drop && active.length === criteria.length) continue; // nothing to relax
+    if (!identifying(active.map(([key]) => key))) break;
+    const filter = Object.assign({}, ...active.map(([, f]) => f));
+    const found = await Transaction.find(filter).sort({ date: -1, createdAt: -1 }).limit(MAX_LISTED_MATCHES + 1);
+    if (found.length) return found;
+  }
+  return [];
+}
+
 async function handleFinanceIntent(classification, context, sessionId) {
   const action = classification.financeAction;
 
@@ -248,7 +288,20 @@ async function handleFinanceIntent(classification, context, sessionId) {
   // The classifier only sees records as "#1..#15"; map the number back to
   // the real document here so it never has to produce an id.
   const ref = Number(classification.transactionRef);
-  const transaction = Number.isInteger(ref) && ref >= 1 ? context.recentTransactions[ref - 1] : null;
+  let transaction = Number.isInteger(ref) && ref >= 1 ? context.recentTransactions[ref - 1] : null;
+
+  if (!transaction && action === 'delete') {
+    const matches = await findTransactionsByDetails(classification);
+    if (matches.length === 1) {
+      transaction = matches[0];
+    } else if (matches.length > 1) {
+      const list = matches.slice(0, MAX_LISTED_MATCHES).map(describeTransaction).join('; ');
+      return {
+        clarify: true,
+        reply: `I found ${matches.length > MAX_LISTED_MATCHES ? 'several' : matches.length} matching records: ${list}. Which one — can you give the date or exact amount?`,
+      };
+    }
+  }
   if (!transaction) {
     return { clarify: true, reply: "I couldn't tell which record you mean — what was the amount or date?" };
   }
@@ -540,6 +593,14 @@ async function handleIncomingMessage({ rawText, sessionId }) {
         await sendClarification(reply, sessionId);
         return { status: 'clarification_requested', reply, message: logged };
       }
+      break;
+    }
+
+    case 'news': {
+      // The classifier only picks category/count; the stories come straight
+      // from the Intelligence feed, so it can never invent a headline.
+      const category = NEWS_CATEGORIES.includes(classification.newsCategory) ? classification.newsCategory : null;
+      reply = await buildNewsBriefing({ category, count: classification.newsCount });
       break;
     }
 

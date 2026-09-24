@@ -18,6 +18,7 @@ const messageSchema = new mongoose.Schema(
         'plan_day',
         'note',
         'finance',
+        'news',
         'question',
         'unclear',
       ],

@@ -32,6 +32,10 @@
     {
       "key": "transactionId",
       "value": ""
+    },
+    {
+      "key": "storyId",
+      "value": ""
     }
   ],
   "item": [
@@ -549,6 +553,220 @@
             "method": "DELETE",
             "header": [],
             "url": "{{baseUrl}}/api/finance/transactions/{{transactionId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Intelligence (News)",
+      "item": [
+        {
+          "name": "Start an update (runs in background, ~2-3 min)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/refresh"
+          }
+        },
+        {
+          "name": "Status + last run funnel",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/status"
+          }
+        },
+        {
+          "name": "Feed (all shown stories)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/feed"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const d = pm.response.json(); if (Array.isArray(d) && d.length) { pm.collectionVariables.set('storyId', d[0].id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Feed by category",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/feed?category=ai"
+          }
+        },
+        {
+          "name": "Maybe (score 60-74)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/feed?view=maybe"
+          }
+        },
+        {
+          "name": "Saved (starred)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/feed?view=saved"
+          }
+        },
+        {
+          "name": "Digest (last 24h)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/digest"
+          }
+        },
+        {
+          "name": "Send daily digest notification now",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/digest/send"
+          }
+        },
+        {
+          "name": "Feedback: useful (send again to undo)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/news/articles/{{storyId}}/feedback",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"useful\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Feedback: not useful",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/news/articles/{{storyId}}/feedback",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"not_useful\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Feedback: more like this (toggles Saved)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/news/articles/{{storyId}}/feedback",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"more_like_this\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Feedback: don't show this topic",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/news/articles/{{storyId}}/feedback",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"block_topic\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Feedback: don't show this source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/news/articles/{{storyId}}/feedback",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"block_source\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Get preferences",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/preferences"
+          }
+        },
+        {
+          "name": "Update preferences",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/news/preferences",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"categories\": {\n    \"politics\": true\n  },\n  \"blockedTopics\": [],\n  \"blockedSources\": [],\n  \"digestEnabled\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "List sources",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/news/sources"
+          }
+        },
+        {
+          "name": "Enable/disable a source",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/news/sources/<sourceId>",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": false\n}"
+            }
           }
         }
       ]

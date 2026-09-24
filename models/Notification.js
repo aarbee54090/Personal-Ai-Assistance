@@ -9,7 +9,7 @@ const notificationSchema = new mongoose.Schema(
     sessionId: { type: String, default: null, index: true },
     type: {
       type: String,
-      enum: ['morning', 'reminder', 'evening_review', 'weekly_review', 'proactive', 'clarification', 'assistant_reply'],
+      enum: ['morning', 'reminder', 'evening_review', 'weekly_review', 'proactive', 'clarification', 'assistant_reply', 'news_digest'],
       required: true,
     },
     title: { type: String, required: true },

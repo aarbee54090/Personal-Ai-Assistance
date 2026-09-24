@@ -38,6 +38,9 @@ async function callOpenAIStyle(provider, key, model, payload) {
   const data = await res.json();
   const text = data?.choices?.[0]?.message?.content;
   if (!text) throw httpError(`${provider} (${model}) returned no content`, 422);
+  if (data?.choices?.[0]?.finish_reason === 'length') {
+    console.warn(`[providerAdapters] ${provider} (${model}) reply was cut off at the output token limit`);
+  }
   return text;
 }
 
