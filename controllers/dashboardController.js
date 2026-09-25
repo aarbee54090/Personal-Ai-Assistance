@@ -12,15 +12,12 @@ const Schedule = require('../models/Schedule');
 const { rankTasks, WEIGHT_MAP } = require('../services/priorityEngine');
 const { STALE_GOAL_DAYS } = require('../services/patternObserver');
 const scheduleService = require('../services/planner/scheduleService');
-const { todayDateString, shiftDateString } = require('../utils/today');
+const { buildGtsSnapshot } = require('../services/gts/snapshot');
+const { getProfile } = require('../services/gts/businessContext');
+const { todayDateString, shiftDateString, localDateString } = require('../utils/today');
 const { normalizeWorkspace, workspaceFilter } = require('../utils/workspace');
-const env = require('../config/env');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-function localDateString(date) {
-  return new Date(date).toLocaleDateString('en-CA', { timeZone: env.timezone });
-}
 
 function blockMinutes(blocks) {
   return blocks.reduce((sum, b) => sum + (new Date(b.end) - new Date(b.start)) / 60000, 0);
@@ -89,7 +86,7 @@ exports.getDashboard = async (req, res, next) => {
       };
     });
 
-    res.json({
+    const payload = {
       workspace,
       date: today,
       capacityHours: capacity ? capacity.hours : null,
@@ -97,7 +94,14 @@ exports.getDashboard = async (req, res, next) => {
       pending,
       completed,
       goals: goalSummaries,
-    });
+    };
+    // GTS also gets its business sections: sales pipeline + funnel, content
+    // pipeline, product SEO, and whether the business profile is filled in.
+    if (workspace === 'gts') {
+      const [snapshot, profile] = await Promise.all([buildGtsSnapshot(), getProfile()]);
+      Object.assign(payload, snapshot, { profileSaved: profile.saved, currency: profile.currency });
+    }
+    res.json(payload);
   } catch (err) {
     next(err);
   }

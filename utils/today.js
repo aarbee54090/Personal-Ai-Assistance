@@ -16,4 +16,21 @@ function shiftDateString(dateStr, days) {
   return d.toISOString().slice(0, 10);
 }
 
-module.exports = { todayDateString, shiftDateString };
+// The user's local calendar date of any instant, 'YYYY-MM-DD'.
+function localDateString(date) {
+  return new Date(date).toLocaleDateString('en-CA', { timeZone: env.timezone });
+}
+
+// A due *date* stored as a Date: UTC midnight of that calendar day -- the
+// same value the task modal's date picker sends (new Date('YYYY-MM-DD')),
+// so deadlines set by code and by hand compare and display alike.
+function dueDateFor(dateStr) {
+  return new Date(`${dateStr}T00:00:00.000Z`);
+}
+
+// Inverse of dueDateFor: the calendar day a due date stands for.
+function dueDateString(date) {
+  return new Date(date).toISOString().slice(0, 10);
+}
+
+module.exports = { todayDateString, shiftDateString, localDateString, dueDateFor, dueDateString };

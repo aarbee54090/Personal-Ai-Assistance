@@ -67,4 +67,4 @@ async function askJson(systemPrompt, userPrompt, label) {
   return extractJson(text);
 }
 
-module.exports = { askJson };
+module.exports = { askJson, extractJson };

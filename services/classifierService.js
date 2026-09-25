@@ -175,7 +175,11 @@ rather than guessing -- but check the provided context first before deciding it'
 function buildUserPrompt(text, context) {
   if (!context) return text;
   return `Current workspace: ${context.workspaceLabel}
-
+${
+    context.businessSummary
+      ? `\nBusiness context (GTS -- real records, use these exact numbers when asked about leads, content or products):\n${context.businessSummary}\n`
+      : ''
+  }
 Recent conversation:
 ${context.transcript}
 

@@ -19,6 +19,9 @@ const scheduleService = require('../services/planner/scheduleService');
 const rescheduler = require('../services/planner/rescheduler');
 const { todayDateString, shiftDateString } = require('../utils/today');
 const { normalizeWorkspace, workspaceFilter, WORKSPACE_LABELS } = require('../utils/workspace');
+const taskLinks = require('../services/gts/taskLinks');
+const { getProfile, profileSummary } = require('../services/gts/businessContext');
+const { buildGtsSnapshot, snapshotSummary } = require('../services/gts/snapshot');
 const env = require('../config/env');
 
 function startOfToday() {
@@ -57,12 +60,16 @@ async function executeDelete(pending, sessionId) {
     await Transaction.deleteOne({ _id: pending.transactionId });
     reply = `Deleted the record: ${pending.label}.`;
   } else if (pending.scope === 'single') {
-    await Task.deleteOne({ _id: pending.taskId });
+    const task = await Task.findByIdAndDelete(pending.taskId);
+    if (task) await taskLinks.onTasksRemoved([task]);
     reply = `Deleted "${pending.title}".`;
   } else {
     // Scoped to the workspace the prompt was shown in -- "delete all my
     // tasks" while looking at GTS must never take personal tasks with it.
-    const result = await Task.deleteMany({ status: 'pending', ...workspaceFilter(pending.workspace) });
+    const filter = { status: 'pending', ...workspaceFilter(pending.workspace) };
+    const doomed = await Task.find(filter, 'leadId');
+    const result = await Task.deleteMany(filter);
+    await taskLinks.onTasksRemoved(doomed);
     reply = `Deleted ${result.deletedCount} pending ${WORKSPACE_LABELS[pending.workspace]} task${result.deletedCount === 1 ? '' : 's'}.`;
   }
   if (pending.kind === 'task') await scheduleService.recalculateForToday();
@@ -104,6 +111,13 @@ async function buildContext(sessionId, workspace) {
       Transaction.find().sort({ date: -1, createdAt: -1 }).limit(RECENT_TRANSACTIONS_IN_CONTEXT),
       monthSummary(currentMonth()),
     ]);
+
+  // GTS gets the business brain: profile + where sales/content/SEO stand.
+  let businessSummary = null;
+  if (workspace === 'gts') {
+    const [profile, snapshot] = await Promise.all([getProfile(), buildGtsSnapshot()]);
+    businessSummary = `${profileSummary(profile)}\n${snapshotSummary(snapshot)}`;
+  }
 
   const transcript = [
     ...recentMessages.map((m) => ({ ts: m.createdAt, line: `User: ${m.rawText}` })),
@@ -148,6 +162,7 @@ async function buildContext(sessionId, workspace) {
   return {
     workspace,
     workspaceLabel: WORKSPACE_LABELS[workspace],
+    businessSummary,
     transcript: transcript || '(no prior conversation)',
     goalsSummary,
     tasksSummary,
@@ -430,6 +445,7 @@ async function handleIncomingMessage({ rawText, sessionId, workspace: rawWorkspa
         if (task.goalId) {
           await Goal.findByIdAndUpdate(task.goalId, { lastTouchedAt: new Date() });
         }
+        await taskLinks.onTaskStatusChanged(task);
         await patternObserver.recordCompletion(task);
         await scheduleService.recalculateForToday();
       } else {

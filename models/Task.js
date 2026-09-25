@@ -1,12 +1,23 @@
 const mongoose = require('mongoose');
 const { WORKSPACES, DEFAULT_WORKSPACE } = require('../utils/workspace');
 
+const TASK_CATEGORIES = ['general', 'sales', 'content', 'seo', 'website', 'admin'];
+
 const taskSchema = new mongoose.Schema(
   {
     title: { type: String, required: true },
     // Filters views and chat context only -- the planner schedules every
     // workspace's tasks together (see utils/workspace.js).
     workspace: { type: String, enum: WORKSPACES, default: DEFAULT_WORKSPACE },
+    // What kind of work it is. GTS work uses sales/content/seo/website/admin;
+    // 'general' covers everything else, including every older task.
+    category: { type: String, enum: TASK_CATEGORIES, default: 'general' },
+    // Set when the task was created from a GTS record, so finishing it can
+    // update that record (services/gts/taskLinks.js) -- e.g. completing a
+    // follow-up marks its lead contacted.
+    leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead', default: null },
+    contentId: { type: mongoose.Schema.Types.ObjectId, ref: 'ContentItem', default: null },
+    productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
     // Standalone tasks (no goal) are allowed by design.
     goalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Goal', default: null },
     impact: { type: Number, min: 1, max: 5, default: null },
@@ -48,3 +59,4 @@ const taskSchema = new mongoose.Schema(
 );
 
 module.exports = mongoose.model('Task', taskSchema);
+module.exports.TASK_CATEGORIES = TASK_CATEGORIES;

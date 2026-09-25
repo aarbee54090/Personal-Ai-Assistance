@@ -15,12 +15,18 @@ const noteRoutes = require('./routes/noteRoutes');
 const financeRoutes = require('./routes/financeRoutes');
 const newsRoutes = require('./routes/newsRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
+const leadRoutes = require('./routes/leadRoutes');
+const contentRoutes = require('./routes/contentRoutes');
+const productRoutes = require('./routes/productRoutes');
+const businessRoutes = require('./routes/businessRoutes');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
 
 app.use(cors());
-app.use(bodyParser.json());
+// Lead research posts pasted search results / directory pages, which can
+// be well past body-parser's 100 KB default.
+app.use(bodyParser.json({ limit: '1mb' }));
 
 app.use('/api/goals', goalRoutes);
 app.use('/api/tasks', taskRoutes);
@@ -35,6 +41,10 @@ app.use('/api/notes', noteRoutes);
 app.use('/api/finance', financeRoutes);
 app.use('/api/news', newsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/leads', leadRoutes);
+app.use('/api/content', contentRoutes);
+app.use('/api/products', productRoutes);
+app.use('/api/business', businessRoutes);
 
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
 

@@ -6,8 +6,12 @@ const { getTopTask, rankTasks } = require('../services/priorityEngine');
 const { generateTodaysInstances } = require('../services/recurrenceService');
 const patternObserver = require('../services/patternObserver');
 const scheduleService = require('../services/planner/scheduleService');
+const taskLinks = require('../services/gts/taskLinks');
 const { todayDateString } = require('../utils/today');
 const { normalizeWorkspace, workspaceFilter } = require('../utils/workspace');
+
+const { TASK_CATEGORIES } = Task;
+const normalizeCategory = (value) => (TASK_CATEGORIES.includes(value) ? value : 'general');
 
 // `?workspace=` narrows a list to one workspace; omitting it keeps the old
 // everything-at-once behavior.
@@ -28,7 +32,8 @@ function workspaceQuery(req) {
 // `workspace` falls back to the linked goal's workspace, then to personal.
 exports.createTask = async (req, res, next) => {
   try {
-    const { title, goalId, deadline, impact, effortMinutes, energyRequired, status, recurrence, workspace } = req.body;
+    const { title, goalId, deadline, impact, effortMinutes, energyRequired, status, recurrence, workspace, category } =
+      req.body;
 
     const goal = goalId ? await Goal.findById(goalId) : null;
 
@@ -48,6 +53,7 @@ exports.createTask = async (req, res, next) => {
     const task = await Task.create({
       title,
       workspace: normalizeWorkspace(workspace || (goal && goal.workspace)),
+      category: normalizeCategory(category),
       goalId: goalId || null,
       deadline,
       impact: finalImpact,
@@ -104,6 +110,7 @@ exports.updateStatus = async (req, res, next) => {
     if (status === 'deferred') task.rescheduleCount += 1;
     task.status = status;
     await task.save();
+    await taskLinks.onTaskStatusChanged(task); // e.g. a finished follow-up marks its lead contacted
 
     if (status === 'done') {
       await patternObserver.recordCompletion(task);
@@ -126,11 +133,23 @@ exports.updateStatus = async (req, res, next) => {
 // by editing status through here instead.
 exports.updateTask = async (req, res, next) => {
   try {
-    const { title, goalId, impact, effortMinutes, energyRequired, deadline, fixedStart, fixedEnd, recurrence, workspace } =
-      req.body;
+    const {
+      title,
+      goalId,
+      impact,
+      effortMinutes,
+      energyRequired,
+      deadline,
+      fixedStart,
+      fixedEnd,
+      recurrence,
+      workspace,
+      category,
+    } = req.body;
     const update = {};
     if (title !== undefined) update.title = title;
     if (workspace !== undefined) update.workspace = normalizeWorkspace(workspace);
+    if (category !== undefined) update.category = normalizeCategory(category);
     if (goalId !== undefined) update.goalId = goalId || null;
     if (impact !== undefined) update.impact = impact;
     if (effortMinutes !== undefined) update.effortMinutes = effortMinutes;
@@ -149,6 +168,7 @@ exports.updateTask = async (req, res, next) => {
     if (recurrence !== undefined && recurrence.enabled) {
       await generateTodaysInstances();
     }
+    if (task.leadId && deadline !== undefined) await taskLinks.syncLeadFollowUp(task.leadId);
     await scheduleService.recalculateForToday();
 
     res.json(task);
@@ -161,6 +181,7 @@ exports.deleteTask = async (req, res, next) => {
   try {
     const task = await Task.findByIdAndDelete(req.params.id);
     if (!task) return res.status(404).json({ error: 'Task not found' });
+    await taskLinks.onTasksRemoved([task]);
     await scheduleService.recalculateForToday();
     res.json({ status: 'deleted' });
   } catch (err) {

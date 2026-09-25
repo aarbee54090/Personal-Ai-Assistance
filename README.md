@@ -142,7 +142,55 @@ npm run dev
   `plannedMinutes`), pending tasks ranked by the priority engine (fixed
   commitments excluded), tasks completed today / this week, and active
   goals with progress and a `stale` flag (no activity for 21+ days).
-  Read-only -- it never re-plans the day.
+  Read-only -- it never re-plans the day. For GTS it also returns `sales`
+  (status counts, follow-ups due, pipeline value, won this month, funnel),
+  `content` (pipeline, ready for creation, going out this week) and `seo`
+  (average completeness, incomplete products).
+
+## GTS business features
+
+Everything below lives in `services/gts/`. The assistant researches,
+drafts and plans; you review and do the outreach -- nothing is sent,
+posted or published automatically, and no images/video are generated.
+
+- **Business profile** -- `GET/PUT /api/business/profile`. The "business
+  brain" (products overview, customers, locations, brand voice, follow-up
+  gap) every GTS prompt receives. Chat in the GTS workspace also gets it,
+  plus a live snapshot of leads/content/SEO.
+- **Leads** -- `GET/POST /api/leads` (`?status=open|new|...&q=`),
+  `GET/PATCH/DELETE /api/leads/:id`, `POST /api/leads/:id/follow-up`
+  (`{ date }`, default today + follow-up gap). Status changes are recorded
+  in `statusHistory` for the funnel; `PATCH { logContact: true }` records a
+  contact made outside a task. A likely duplicate returns 409 unless
+  `force: true`.
+- **Lead research (no search API)** -- `POST /api/leads/extract` with
+  `{ text, sourceUrl, sport, location }` returns candidates, saves nothing.
+  `text` is pasted search results / a directory page (then `sourceUrl`, the
+  page it came from, is required), or just a few links, which are fetched
+  (public addresses only -- private/loopback/metadata IPs are refused on
+  every redirect). The AI output is checked against the source: a lead
+  whose name isn't on the page is dropped, phone/email/links not on the
+  page are removed, duplicates are flagged. `POST /api/leads/bulk`
+  `{ leads, createTasks }` saves the reviewed ones.
+- **Content** -- CRUD at `/api/content`; `POST /api/content/plan`
+  `{ brief, productIds, count, platform, startDate }` saves an AI plan as
+  `planned` items; `POST /api/content/:id/brief` writes one item's brief;
+  `POST /api/content/:id/task` creates its production task.
+- **Products + SEO** -- CRUD at `/api/products`; photos via
+  `POST /api/products/:id/images` (multipart `image`, max 5 MB, stored in
+  MongoDB because Render's disk is ephemeral; or JSON `{ url }`), served
+  from `GET /api/products/:id/images/:imageId`. `POST /api/products/:id/seo`
+  writes an SEO *draft* (vision describes the real photos when available);
+  every product response carries `seoCompleteness { score, missing }`.
+  `POST /api/products/:id/task` creates an SEO task.
+
+**Tasks are the link to the planner.** Tasks gain `category`
+(general/sales/content/seo/website/admin) and optional
+`leadId`/`contentId`/`productId`. Follow-ups, production and SEO tasks go
+through the normal priority engine and schedule. A lead's `nextFollowUpAt`
+only mirrors its pending follow-up task; finishing that task (REST or
+chat) marks the lead contacted, and finishing a production task marks the
+content created (`services/gts/taskLinks.js`).
 
 ## Next implementation steps
 
