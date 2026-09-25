@@ -78,6 +78,7 @@ async function getEscalatedGoalIds() {
 }
 
 module.exports = {
+  STALE_GOAL_DAYS,
   checkRescheduleThreshold,
   checkStaleGoals,
   recordInterruption,

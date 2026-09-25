@@ -1,10 +1,12 @@
 const mongoose = require('mongoose');
+const { WORKSPACES, DEFAULT_WORKSPACE } = require('../utils/workspace');
 
 // Weight is stored as the label; numeric value (High=3, Medium=2, Low=1)
 // is derived in the priority engine, not stored redundantly.
 const goalSchema = new mongoose.Schema(
   {
     title: { type: String, required: true },
+    workspace: { type: String, enum: WORKSPACES, default: DEFAULT_WORKSPACE },
     definitionOfDone: { type: String, default: '' },
     weight: { type: String, enum: ['High', 'Medium', 'Low'], required: true },
     status: {

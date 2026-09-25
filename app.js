@@ -14,6 +14,7 @@ const scheduleRoutes = require('./routes/scheduleRoutes');
 const noteRoutes = require('./routes/noteRoutes');
 const financeRoutes = require('./routes/financeRoutes');
 const newsRoutes = require('./routes/newsRoutes');
+const dashboardRoutes = require('./routes/dashboardRoutes');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
@@ -33,6 +34,7 @@ app.use('/api/schedule', scheduleRoutes);
 app.use('/api/notes', noteRoutes);
 app.use('/api/finance', financeRoutes);
 app.use('/api/news', newsRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
 

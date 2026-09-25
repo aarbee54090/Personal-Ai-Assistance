@@ -7,6 +7,13 @@ const { generateTodaysInstances } = require('../services/recurrenceService');
 const patternObserver = require('../services/patternObserver');
 const scheduleService = require('../services/planner/scheduleService');
 const { todayDateString } = require('../utils/today');
+const { normalizeWorkspace, workspaceFilter } = require('../utils/workspace');
+
+// `?workspace=` narrows a list to one workspace; omitting it keeps the old
+// everything-at-once behavior.
+function workspaceQuery(req) {
+  return req.query.workspace ? workspaceFilter(req.query.workspace) : {};
+}
 
 // impact/effortMinutes are optional -- if either is omitted, the AI fills in
 // just what's missing (matching prior behavior when neither was supplied).
@@ -17,9 +24,11 @@ const { todayDateString } = require('../utils/today');
 // creates a template (status forced to 'template', not ranked/scheduled
 // itself) and immediately generates today's instance if it already
 // qualifies, same as the chat flow.
+//
+// `workspace` falls back to the linked goal's workspace, then to personal.
 exports.createTask = async (req, res, next) => {
   try {
-    const { title, goalId, deadline, impact, effortMinutes, energyRequired, status, recurrence } = req.body;
+    const { title, goalId, deadline, impact, effortMinutes, energyRequired, status, recurrence, workspace } = req.body;
 
     const goal = goalId ? await Goal.findById(goalId) : null;
 
@@ -38,6 +47,7 @@ exports.createTask = async (req, res, next) => {
 
     const task = await Task.create({
       title,
+      workspace: normalizeWorkspace(workspace || (goal && goal.workspace)),
       goalId: goalId || null,
       deadline,
       impact: finalImpact,
@@ -77,7 +87,7 @@ exports.getOne = async (req, res, next) => {
 exports.listAll = async (req, res, next) => {
   try {
     const { status } = req.query;
-    const filter = status ? { status } : {};
+    const filter = { ...(status ? { status } : {}), ...workspaceQuery(req) };
     const tasks = await Task.find(filter).sort({ createdAt: -1 });
     res.json(tasks);
   } catch (err) {
@@ -116,10 +126,11 @@ exports.updateStatus = async (req, res, next) => {
 // by editing status through here instead.
 exports.updateTask = async (req, res, next) => {
   try {
-    const { title, goalId, impact, effortMinutes, energyRequired, deadline, fixedStart, fixedEnd, recurrence } =
+    const { title, goalId, impact, effortMinutes, energyRequired, deadline, fixedStart, fixedEnd, recurrence, workspace } =
       req.body;
     const update = {};
     if (title !== undefined) update.title = title;
+    if (workspace !== undefined) update.workspace = normalizeWorkspace(workspace);
     if (goalId !== undefined) update.goalId = goalId || null;
     if (impact !== undefined) update.impact = impact;
     if (effortMinutes !== undefined) update.effortMinutes = effortMinutes;
@@ -159,7 +170,7 @@ exports.deleteTask = async (req, res, next) => {
 
 exports.listPending = async (req, res, next) => {
   try {
-    const tasks = await Task.find({ status: 'pending' });
+    const tasks = await Task.find({ status: 'pending', ...workspaceQuery(req) });
     res.json(tasks);
   } catch (err) {
     next(err);
@@ -170,7 +181,7 @@ exports.getTop = async (req, res, next) => {
   try {
     const today = todayDateString();
     const [tasks, goals, capacity] = await Promise.all([
-      Task.find({ status: 'pending' }),
+      Task.find({ status: 'pending', ...workspaceQuery(req) }),
       Goal.find({ status: 'active' }),
       Capacity.findOne({ date: today }),
     ]);
@@ -189,7 +200,7 @@ exports.listRanked = async (req, res, next) => {
   try {
     const today = todayDateString();
     const [tasks, goals, capacity] = await Promise.all([
-      Task.find({ status: 'pending' }),
+      Task.find({ status: 'pending', ...workspaceQuery(req) }),
       Goal.find({ status: 'active' }),
       Capacity.findOne({ date: today }),
     ]);

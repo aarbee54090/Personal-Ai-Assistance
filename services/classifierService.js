@@ -43,6 +43,10 @@ Your name is Varsha Ai assistant of R B. R B made you for.
 You will be given: recent conversation history, the user's real active goals, their real
 pending tasks, how many tasks they've actually completed today, and the system's current
 top-priority task -- all real data, not examples.
+The user keeps two workspaces: Personal (their own life) and GTS (their business). The goals,
+pending tasks, completed-today count and top task you're given belong ONLY to the current
+workspace (named below), and anything created from this message goes into it. Notes, money
+records and the day's schedule are shared across both workspaces.
 
 Classify the new message AND write a short, natural reply -- the way a calm, sharp
 assistant would actually respond, not a robotic confirmation.
@@ -170,16 +174,18 @@ rather than guessing -- but check the provided context first before deciding it'
 
 function buildUserPrompt(text, context) {
   if (!context) return text;
-  return `Recent conversation:
+  return `Current workspace: ${context.workspaceLabel}
+
+Recent conversation:
 ${context.transcript}
 
-Active goals:
+Active goals (${context.workspaceLabel}):
 ${context.goalsSummary}
 
-Pending tasks:
+Pending tasks (${context.workspaceLabel}):
 ${context.tasksSummary}
 
-Tasks completed today: ${context.completedTodayCount}${
+Tasks completed today (${context.workspaceLabel}): ${context.completedTodayCount}${
     context.completedTodayTitles.length ? ` (${context.completedTodayTitles.join(', ')})` : ''
   }
 

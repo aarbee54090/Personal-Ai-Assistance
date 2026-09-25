@@ -1,11 +1,13 @@
 const Goal = require('../models/Goal');
 const Task = require('../models/Task');
+const { normalizeWorkspace, workspaceFilter } = require('../utils/workspace');
 
 exports.createGoal = async (req, res, next) => {
   try {
-    const { title, definitionOfDone, weight, timeframeEnd, source } = req.body;
+    const { title, definitionOfDone, weight, timeframeEnd, source, workspace } = req.body;
     const goal = await Goal.create({
       title,
+      workspace: normalizeWorkspace(workspace),
       definitionOfDone,
       weight,
       timeframeEnd,
@@ -19,8 +21,8 @@ exports.createGoal = async (req, res, next) => {
 
 exports.listGoals = async (req, res, next) => {
   try {
-    const { status } = req.query;
-    const filter = status ? { status } : {};
+    const { status, workspace } = req.query;
+    const filter = { ...(status ? { status } : {}), ...(workspace ? workspaceFilter(workspace) : {}) };
     const goals = await Goal.find(filter).sort({ createdAt: -1 });
     res.json(goals);
   } catch (err) {

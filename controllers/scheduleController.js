@@ -34,7 +34,7 @@ exports.recalculateToday = async (req, res, next) => {
 // of availability, re-run the planner, and return what moved as a result.
 exports.insertFixedCommitment = async (req, res, next) => {
   try {
-    const { title, start, end } = req.body;
+    const { title, start, end, workspace } = req.body;
     if (!title || !start || !end) {
       return res.status(400).json({ error: 'title, start, and end are required' });
     }
@@ -42,6 +42,7 @@ exports.insertFixedCommitment = async (req, res, next) => {
       title,
       start: new Date(start),
       end: new Date(end),
+      workspace,
     });
     res.json(result);
   } catch (err) {

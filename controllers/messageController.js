@@ -18,6 +18,7 @@ const patternObserver = require('../services/patternObserver');
 const scheduleService = require('../services/planner/scheduleService');
 const rescheduler = require('../services/planner/rescheduler');
 const { todayDateString, shiftDateString } = require('../utils/today');
+const { normalizeWorkspace, workspaceFilter, WORKSPACE_LABELS } = require('../utils/workspace');
 const env = require('../config/env');
 
 function startOfToday() {
@@ -59,8 +60,10 @@ async function executeDelete(pending, sessionId) {
     await Task.deleteOne({ _id: pending.taskId });
     reply = `Deleted "${pending.title}".`;
   } else {
-    const result = await Task.deleteMany({ status: 'pending' });
-    reply = `Deleted ${result.deletedCount} pending task${result.deletedCount === 1 ? '' : 's'}.`;
+    // Scoped to the workspace the prompt was shown in -- "delete all my
+    // tasks" while looking at GTS must never take personal tasks with it.
+    const result = await Task.deleteMany({ status: 'pending', ...workspaceFilter(pending.workspace) });
+    reply = `Deleted ${result.deletedCount} pending ${WORKSPACE_LABELS[pending.workspace]} task${result.deletedCount === 1 ? '' : 's'}.`;
   }
   if (pending.kind === 'task') await scheduleService.recalculateForToday();
   await sendAssistantReply(reply, intent, sessionId);
@@ -82,18 +85,20 @@ const NOTE_PREVIEW_CHARS = 200;
 
 // Recent conversation history is scoped to the current session, so
 // switching sessions gives the AI a clean slate for follow-up resolution.
-// Goals/tasks/completion data stays global -- those are real facts about
-// your one set of goals, not per-conversation.
-async function buildContext(sessionId) {
+// Goals/tasks/completion data is scoped to the current workspace (not the
+// session) -- so title matching for done/reschedule/delete can only ever
+// touch a task you can see in that workspace. Notes and money stay global.
+async function buildContext(sessionId, workspace) {
+  const inWorkspace = workspaceFilter(workspace);
   const [recentMessages, recentReplies, goals, pendingTasks, completedToday, capacity, notes, recentTransactions, financeMonth] =
     await Promise.all([
       Message.find({ sessionId }).sort({ createdAt: -1 }).limit(6),
       Notification.find({ sessionId, type: { $in: ['assistant_reply', 'clarification'] } })
         .sort({ createdAt: -1 })
         .limit(6),
-      Goal.find({ status: 'active' }),
-      Task.find({ status: 'pending' }),
-      Task.find({ status: 'done', updatedAt: { $gte: startOfToday() } }),
+      Goal.find({ status: 'active', ...inWorkspace }),
+      Task.find({ status: 'pending', ...inWorkspace }),
+      Task.find({ status: 'done', updatedAt: { $gte: startOfToday() }, ...inWorkspace }),
       Capacity.findOne({ date: todayDateString() }),
       Note.find().sort({ pinned: -1, updatedAt: -1 }).limit(NOTES_IN_CONTEXT),
       Transaction.find().sort({ date: -1, createdAt: -1 }).limit(RECENT_TRANSACTIONS_IN_CONTEXT),
@@ -141,6 +146,8 @@ async function buildContext(sessionId) {
     : '(no money records)';
 
   return {
+    workspace,
+    workspaceLabel: WORKSPACE_LABELS[workspace],
     transcript: transcript || '(no prior conversation)',
     goalsSummary,
     tasksSummary,
@@ -383,7 +390,8 @@ function buildFixedCommitmentReply(title, start, end, diff, conflicts) {
   return parts.join(' ');
 }
 
-async function handleIncomingMessage({ rawText, sessionId }) {
+async function handleIncomingMessage({ rawText, sessionId, workspace: rawWorkspace }) {
+  const workspace = normalizeWorkspace(rawWorkspace);
   const pending = pendingDeletes.get(sessionId);
   if (pending) {
     pendingDeletes.delete(sessionId); // one-shot: always cleared, confirmed or not
@@ -395,7 +403,7 @@ async function handleIncomingMessage({ rawText, sessionId }) {
     // their mind, or just moved on to something else entirely).
   }
 
-  const context = await buildContext(sessionId);
+  const context = await buildContext(sessionId, workspace);
   const classification = await classifyMessage(rawText, context);
 
   const logged = await Message.create({
@@ -456,7 +464,7 @@ async function handleIncomingMessage({ rawText, sessionId }) {
         return { status: 'clarification_requested', reply, message: logged };
       }
       const { impact, effortMinutes } = await estimateImpactAndEffort(classification.extractedTitle, null);
-      await Task.create({ title: classification.extractedTitle, impact, effortMinutes });
+      await Task.create({ title: classification.extractedTitle, workspace, impact, effortMinutes });
       break;
     }
 
@@ -468,6 +476,7 @@ async function handleIncomingMessage({ rawText, sessionId }) {
       const { impact, effortMinutes } = await estimateImpactAndEffort(classification.extractedTitle, null);
       await Task.create({
         title: classification.extractedTitle,
+        workspace,
         impact,
         effortMinutes,
         deadline: new Date(Date.now() + 24 * 60 * 60 * 1000),
@@ -503,6 +512,7 @@ async function handleIncomingMessage({ rawText, sessionId }) {
         title: classification.extractedTitle,
         start,
         end,
+        workspace,
       });
       reply = buildFixedCommitmentReply(classification.extractedTitle, start, end, diff, conflicts);
       break;
@@ -537,6 +547,7 @@ async function handleIncomingMessage({ rawText, sessionId }) {
       const { impact, effortMinutes } = await estimateImpactAndEffort(classification.extractedTitle, null);
       await Task.create({
         title: classification.extractedTitle,
+        workspace,
         status: 'template',
         impact,
         effortMinutes,
@@ -565,11 +576,11 @@ async function handleIncomingMessage({ rawText, sessionId }) {
       } else if (classification.deleteScope === 'all') {
         const count = context.pendingTasks.length;
         if (count === 0) {
-          reply = "You don't have any pending tasks to delete.";
+          reply = `You don't have any pending ${context.workspaceLabel} tasks to delete.`;
           break;
         }
-        pendingDeletes.set(sessionId, { kind: 'task', scope: 'all' });
-        reply = `Delete all ${count} pending task${count === 1 ? '' : 's'}? This can't be undone. Reply yes to confirm.`;
+        pendingDeletes.set(sessionId, { kind: 'task', scope: 'all', workspace });
+        reply = `Delete all ${count} pending ${context.workspaceLabel} task${count === 1 ? '' : 's'}? This can't be undone. Reply yes to confirm.`;
       } else {
         reply = 'Delete which task — or all of them?';
       }
@@ -631,9 +642,9 @@ exports.listMessages = async (req, res, next) => {
 
 exports.receiveMessage = async (req, res, next) => {
   try {
-    const { text, sessionId } = req.body;
+    const { text, sessionId, workspace } = req.body;
     if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
-    const result = await handleIncomingMessage({ rawText: text, sessionId });
+    const result = await handleIncomingMessage({ rawText: text, sessionId, workspace });
     res.json(result);
   } catch (err) {
     next(err);

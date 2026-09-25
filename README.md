@@ -120,6 +120,30 @@ npm run dev
 3. **Notifications → Mark one read / Mark all read** — exercises the
    read/unread state.
 
+## Workspaces (Personal / GTS)
+
+- Every task and goal has `workspace: "personal" | "gts"` (default
+  `personal`). Records from before this field existed have no value stored
+  and are treated as personal everywhere -- no migration needed.
+- List endpoints take an optional `?workspace=` filter: `GET /api/tasks`,
+  `/api/tasks/pending`, `/api/tasks/top`, `/api/tasks/ranked`,
+  `/api/goals`. Omit it to get every workspace, as before.
+- `POST /api/tasks` / `POST /api/goals` accept `workspace`; a task linked to
+  a goal defaults to that goal's workspace. `PATCH /api/tasks/:id` can move
+  a task between workspaces.
+- `POST /api/messages` takes `{ text, sessionId, workspace }`. The chat's
+  goals/tasks context, anything it creates, and "delete all my tasks" are
+  all limited to that workspace.
+- The planner is deliberately **not** workspace-aware: both workspaces share
+  one day's capacity and one schedule. Schedule blocks carry `workspace`
+  only so the UI can label them.
+- `GET /api/dashboard?workspace=gts` backs the GTS Dashboard page in one
+  call: today's schedule narrowed to that workspace (plus the whole day's
+  `plannedMinutes`), pending tasks ranked by the priority engine (fixed
+  commitments excluded), tasks completed today / this week, and active
+  goals with progress and a `stale` flag (no activity for 21+ days).
+  Read-only -- it never re-plans the day.
+
 ## Next implementation steps
 
 1. Fill in the TODOs in `messageController.js` so each classified intent

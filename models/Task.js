@@ -1,8 +1,12 @@
 const mongoose = require('mongoose');
+const { WORKSPACES, DEFAULT_WORKSPACE } = require('../utils/workspace');
 
 const taskSchema = new mongoose.Schema(
   {
     title: { type: String, required: true },
+    // Filters views and chat context only -- the planner schedules every
+    // workspace's tasks together (see utils/workspace.js).
+    workspace: { type: String, enum: WORKSPACES, default: DEFAULT_WORKSPACE },
     // Standalone tasks (no goal) are allowed by design.
     goalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Goal', default: null },
     impact: { type: Number, min: 1, max: 5, default: null },

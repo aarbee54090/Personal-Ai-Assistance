@@ -14,6 +14,7 @@ const Task = require('../../models/Task');
 const scheduleService = require('./scheduleService');
 const { diffSchedules } = require('./conflictResolver');
 const env = require('../../config/env');
+const { normalizeWorkspace } = require('../../utils/workspace');
 
 function todayDateString() {
   return new Date().toLocaleDateString('en-CA', { timeZone: env.timezone });
@@ -27,7 +28,9 @@ function overlaps(aStart, aEnd, bStart, bEnd) {
   return aStart < bEnd && bStart < aEnd;
 }
 
-async function insertFixedCommitment({ title, start, end }) {
+// The conflict check below stays across all workspaces on purpose: a GTS
+// call and a personal appointment at the same hour still collide.
+async function insertFixedCommitment({ title, start, end, workspace }) {
   if (!(end > start)) {
     throw new Error('end must be after start');
   }
@@ -38,6 +41,7 @@ async function insertFixedCommitment({ title, start, end }) {
 
   const task = await Task.create({
     title,
+    workspace: normalizeWorkspace(workspace),
     status: 'pending',
     fixedStart: start,
     fixedEnd: end,

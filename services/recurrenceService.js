@@ -38,6 +38,7 @@ async function generateTodaysInstances() {
 
     const instance = await Task.create({
       title: template.title,
+      workspace: template.workspace,
       goalId: template.goalId,
       impact: template.impact,
       effortMinutes: template.effortMinutes,
