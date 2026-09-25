@@ -222,14 +222,23 @@ function linkKey(url) {
   }
 }
 
-// `key` is space-padded so a name only matches as whole words.
+// `key` is space-padded so a name only matches as whole words. Phone runs
+// never cross a line break -- "...22233.\n2. Next club" must not merge the
+// number with the next list item's "2".
 function sourceFacts(text) {
   const lower = text.toLowerCase();
   return {
     key: ` ${normalizeKey(text)} `,
     lower,
-    phones: (text.match(/\+?\d[\d\s().-]{5,}\d/g) || []).map(lastDigits).filter((d) => d.length >= 6),
+    phones: (text.match(/\+?\d[\d \t().-]{5,}\d/g) || []).map(digits).filter((d) => d.length >= 6),
   };
+}
+
+// A phone counts as on the page when its last 8 digits appear inside one of
+// the page's number runs (so "+91 98111 22233" matches "98111-22233").
+function phoneOnPage(phone, fact) {
+  const tail = lastDigits(phone);
+  return fact.phones.some((run) => run.includes(tail));
 }
 
 function findDuplicate(candidate, existing) {
@@ -272,7 +281,7 @@ function validateCandidates(raw, sources, existingLeads, { sport = '' } = {}) {
     const warnings = [];
 
     let phone = cleanPhone(item.phone);
-    if (phone && !fact.phones.some((p) => p === lastDigits(phone))) {
+    if (phone && !phoneOnPage(phone, fact)) {
       warnings.push(`Phone ${phone} isn't on the page — removed.`);
       phone = '';
     }
