@@ -10,17 +10,6 @@ async function create(notification) {
   return Notification.create(notification);
 }
 
-async function sendMorningBrief({ capacityHours, topTask }) {
-  return create({
-    sessionId: null,
-    type: 'morning',
-    title: `You have ${capacityHours} hours today`,
-    body: templates.morning(capacityHours, topTask.title),
-    relatedTaskId: topTask._id,
-    relatedGoalId: topTask.goalId || null,
-  });
-}
-
 async function sendReminder(task) {
   return create({
     sessionId: null,
@@ -28,16 +17,15 @@ async function sendReminder(task) {
     title: task.title,
     body: templates.reminder(task.title),
     relatedTaskId: task._id,
-    relatedGoalId: task.goalId || null,
   });
 }
 
-async function sendEveningReview({ completedCount, pendingCount }) {
+async function sendEveningReview(summary) {
   return create({
     sessionId: null,
     type: 'evening_review',
     title: 'Evening review',
-    body: templates.evening(completedCount, pendingCount),
+    body: templates.evening(summary),
   });
 }
 
@@ -69,7 +57,6 @@ async function sendAssistantReply(reply, intent, sessionId) {
 }
 
 module.exports = {
-  sendMorningBrief,
   sendReminder,
   sendEveningReview,
   sendProactiveCheckin,

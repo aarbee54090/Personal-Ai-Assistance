@@ -1,8 +1,6 @@
 const Message = require('../models/Message');
 const Notification = require('../models/Notification');
-const Goal = require('../models/Goal');
 const Task = require('../models/Task');
-const Capacity = require('../models/Capacity');
 const Note = require('../models/Note');
 const Transaction = require('../models/Transaction');
 const { currentMonth, monthSummary } = require('../services/financeService');
@@ -10,25 +8,13 @@ const { buildNewsBriefing } = require('../services/news/newsDigest');
 const { CATEGORY_KEYS: NEWS_CATEGORIES } = require('../services/news/taxonomy');
 const { classifyMessage, needsClarification } = require('../services/classifierService');
 const { sendClarification, sendAssistantReply } = require('../services/notificationService');
-const { estimateImpactAndEffort } = require('../services/aiEstimationService');
-const { getTopTask } = require('../services/priorityEngine');
-const { extractCommitmentTime, CONFIDENCE_THRESHOLD: TIME_CONFIDENCE_THRESHOLD } = require('../services/timeExtractor');
-const { generateTodaysInstances, WEEKDAY_NAMES } = require('../services/recurrenceService');
-const patternObserver = require('../services/patternObserver');
-const scheduleService = require('../services/planner/scheduleService');
-const rescheduler = require('../services/planner/rescheduler');
+const taskService = require('../services/tasks/taskService');
+const schedule = require('../services/tasks/schedule');
+const { fmtDuration } = require('../utils/messageTemplates');
 const { todayDateString, shiftDateString } = require('../utils/today');
-const { normalizeWorkspace, workspaceFilter, WORKSPACE_LABELS } = require('../utils/workspace');
-const taskLinks = require('../services/gts/taskLinks');
 const { getProfile, profileSummary } = require('../services/gts/businessContext');
 const { buildGtsSnapshot, snapshotSummary } = require('../services/gts/snapshot');
 const env = require('../config/env');
-
-function startOfToday() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
 
 // Deletion is destructive, so confirmation is a deterministic code check --
 // NOT another LLM classification -- against a one-shot pending state per
@@ -60,19 +46,15 @@ async function executeDelete(pending, sessionId) {
     await Transaction.deleteOne({ _id: pending.transactionId });
     reply = `Deleted the record: ${pending.label}.`;
   } else if (pending.scope === 'single') {
-    const task = await Task.findByIdAndDelete(pending.taskId);
-    if (task) await taskLinks.onTasksRemoved([task]);
+    const task = await Task.findById(pending.taskId);
+    if (task) await taskService.deleteTask(task);
     reply = `Deleted "${pending.title}".`;
   } else {
-    // Scoped to the workspace the prompt was shown in -- "delete all my
-    // tasks" while looking at GTS must never take personal tasks with it.
-    const filter = { status: 'pending', ...workspaceFilter(pending.workspace) };
-    const doomed = await Task.find(filter, 'leadId');
-    const result = await Task.deleteMany(filter);
-    await taskLinks.onTasksRemoved(doomed);
-    reply = `Deleted ${result.deletedCount} pending ${WORKSPACE_LABELS[pending.workspace]} task${result.deletedCount === 1 ? '' : 's'}.`;
+    // Only the tasks counted in the prompt, never ones added since.
+    const doomed = await Task.find({ _id: { $in: pending.taskIds }, status: 'pending' });
+    for (const task of doomed) await taskService.deleteTask(task);
+    reply = `Deleted ${doomed.length} open task${doomed.length === 1 ? '' : 's'}.`;
   }
-  if (pending.kind === 'task') await scheduleService.recalculateForToday();
   await sendAssistantReply(reply, intent, sessionId);
 
   return { status: 'processed', intent, reply, message: logged };
@@ -90,34 +72,46 @@ const RECENT_TRANSACTIONS_IN_CONTEXT = 15;
 const NOTES_IN_CONTEXT = 50;
 const NOTE_PREVIEW_CHARS = 200;
 
+// "daily, every day" / "daily, mon, wed" / "daily, on 2026-10-03" /
+// "weekly, free time" / "weekly, every week".
+function describeSchedule(task) {
+  if (task.kind === 'weekly') return task.repeat === 'weekly' ? 'weekly, every week' : 'weekly, free time';
+  if (task.repeat === 'everyday') return 'daily, every day';
+  if (task.repeat === 'weekdays') return `daily, ${task.days.map((d) => d.slice(0, 3)).join(', ')}`;
+  return `daily, on ${task.date}`;
+}
+
+function taskLine(task, today, now) {
+  const flags = [describeSchedule(task)];
+  const missed = schedule.missedDays(task, today);
+  if (missed) flags.push(`missed ${missed} day${missed === 1 ? '' : 's'}`);
+  if (task.timerStartedAt) flags.push('timer running now');
+  if (schedule.isRepeating(task) && schedule.doneOn(task, today)) flags.push('done today');
+  if (schedule.isRepeating(task) && schedule.doneThisWeek(task, today)) flags.push('done this week');
+  if (schedule.isPostponed(task, now)) flags.push('postponed');
+  return `- ${task.title} (${flags.join('; ')})`;
+}
+
 // Recent conversation history is scoped to the current session, so
 // switching sessions gives the AI a clean slate for follow-up resolution.
-// Goals/tasks/completion data is scoped to the current workspace (not the
-// session) -- so title matching for done/reschedule/delete can only ever
-// touch a task you can see in that workspace. Notes and money stay global.
-async function buildContext(sessionId, workspace) {
-  const inWorkspace = workspaceFilter(workspace);
-  const [recentMessages, recentReplies, goals, pendingTasks, completedToday, capacity, notes, recentTransactions, financeMonth] =
+async function buildContext(sessionId) {
+  const now = new Date();
+  const today = todayDateString(now);
+  const [recentMessages, recentReplies, openTasks, recentlyFinished, summary, notes, recentTransactions, financeMonth, profile, snapshot] =
     await Promise.all([
       Message.find({ sessionId }).sort({ createdAt: -1 }).limit(6),
       Notification.find({ sessionId, type: { $in: ['assistant_reply', 'clarification'] } })
         .sort({ createdAt: -1 })
         .limit(6),
-      Goal.find({ status: 'active', ...inWorkspace }),
-      Task.find({ status: 'pending', ...inWorkspace }),
-      Task.find({ status: 'done', updatedAt: { $gte: startOfToday() }, ...inWorkspace }),
-      Capacity.findOne({ date: todayDateString() }),
+      Task.find({ status: 'pending' }).sort({ createdAt: 1 }),
+      Task.find({ status: 'done', completedAt: { $gte: new Date(now.getTime() - 36 * 60 * 60 * 1000) } }),
+      taskService.todaySummary(now),
       Note.find().sort({ pinned: -1, updatedAt: -1 }).limit(NOTES_IN_CONTEXT),
       Transaction.find().sort({ date: -1, createdAt: -1 }).limit(RECENT_TRANSACTIONS_IN_CONTEXT),
       monthSummary(currentMonth()),
+      getProfile(),
+      buildGtsSnapshot(),
     ]);
-
-  // GTS gets the business brain: profile + where sales/content/SEO stand.
-  let businessSummary = null;
-  if (workspace === 'gts') {
-    const [profile, snapshot] = await Promise.all([getProfile(), buildGtsSnapshot()]);
-    businessSummary = `${profileSummary(profile)}\n${snapshotSummary(snapshot)}`;
-  }
 
   const transcript = [
     ...recentMessages.map((m) => ({ ts: m.createdAt, line: `User: ${m.rawText}` })),
@@ -127,21 +121,16 @@ async function buildContext(sessionId, workspace) {
     .map((x) => x.line)
     .join('\n');
 
-  const goalsById = new Map(goals.map((g) => [String(g._id), g]));
-  const top = getTopTask(pendingTasks, goalsById, capacity ? capacity.hours : null);
+  const completedTodayTitles = [
+    ...openTasks.filter((t) => schedule.isRepeating(t) && schedule.doneOn(t, today)),
+    ...recentlyFinished.filter((t) => schedule.doneOn(t, today)),
+  ].map((t) => t.title);
 
-  const goalsSummary = goals.length
-    ? goals.map((g) => `- ${g.title} (${g.weight} priority)`).join('\n')
-    : '(no active goals)';
-
-  const tasksSummary = pendingTasks.length
-    ? pendingTasks
-        .map((t) => {
-          const goal = t.goalId ? goalsById.get(String(t.goalId)) : null;
-          return `- ${t.title}${goal ? ` [goal: ${goal.title}]` : ' [standalone]'}`;
-        })
-        .join('\n')
-    : '(no pending tasks)';
+  const tasksSummary = openTasks.length ? openTasks.map((t) => taskLine(t, today, now)).join('\n') : '(no open tasks)';
+  const queueSummary = summary.queue.length
+    ? summary.queue.map((t, i) => `${i + 1}. ${t.title}${t.kind === 'weekly' ? ' (free time)' : ''}`).join('\n')
+    : '(nothing left today)';
+  const { stats } = summary;
 
   const notesSummary = notes.length
     ? notes
@@ -160,22 +149,20 @@ async function buildContext(sessionId, workspace) {
     : '(no money records)';
 
   return {
-    workspace,
-    workspaceLabel: WORKSPACE_LABELS[workspace],
-    businessSummary,
+    businessSummary: `${profileSummary(profile)}\n${snapshotSummary(snapshot)}`,
     transcript: transcript || '(no prior conversation)',
-    goalsSummary,
     tasksSummary,
-    topTaskTitle: top ? top.title : "(none — nothing pending, or nothing fits today's capacity)",
-    completedTodayCount: completedToday.length,
-    completedTodayTitles: completedToday.map((t) => t.title),
-    pendingTasks,
+    queueSummary,
+    statsSummary: `${stats.dailyDone} of ${stats.dailyTotal} daily tasks done today; ${stats.weeklyLeft} free-time (weekly) task(s) open; ${fmtDuration(stats.trackedSecondsToday)} tracked on the timer today.`,
+    completedTodayCount: completedTodayTitles.length,
+    completedTodayTitles,
+    openTasks,
     notes,
     notesSummary,
     recentTransactions,
     transactionsSummary,
     financeMonth,
-    currentTime: new Date().toLocaleString('en-US', {
+    currentTime: now.toLocaleString('en-US', {
       timeZone: env.timezone,
       dateStyle: 'full',
       timeStyle: 'short',
@@ -352,61 +339,68 @@ async function handleFinanceIntent(classification, context, sessionId) {
   return { clarify: false, reply: `Updated: ${before} → ${describeTransaction(transaction)}.` };
 }
 
-// Shows just the time for today, "tomorrow HH:mm" for the next day, or
-// "date time" further out -- a bare time on a commitment for tomorrow would
-// otherwise read as if it were today.
-function fmtDateTime(date) {
-  const d = new Date(date);
-  const dStr = d.toLocaleDateString('en-CA', { timeZone: env.timezone });
-  const time = d.toLocaleTimeString('en-US', { timeZone: env.timezone, hour: '2-digit', minute: '2-digit', hour12: false });
+// status_update: what the classifier says happened to the task. Anything
+// else (or nothing) is asked about, never assumed to be "done".
+//   in_progress = started working on it -> its timer starts
+//   stopped     = stopped/paused working on it -> its timer stops
+const TASK_STATUS_UPDATES = ['done', 'skipped', 'in_progress', 'stopped'];
+// Code-level safety net: words like these next to an AI "done" mean the AI
+// may have misread -- ask instead of marking the task done.
+const SKIP_WORDS = /\b(skip|skips|skipped|skipping|didn'?t do|did not do|won'?t do|will not do|not doing|cancel(?:l?ed)?)\b/i;
 
-  const today = new Date();
-  const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
-  const todayStr = today.toLocaleDateString('en-CA', { timeZone: env.timezone });
-  const tomorrowStr = tomorrow.toLocaleDateString('en-CA', { timeZone: env.timezone });
-
-  if (dStr === todayStr) return time;
-  if (dStr === tomorrowStr) return `tomorrow ${time}`;
-  return `${dStr} ${time}`;
+// "today" / "tomorrow (Wed, Oct 1)" / "Fri, Oct 3" for a YYYY-MM-DD day.
+function fmtDay(dateStr, today = todayDateString()) {
+  if (dateStr === today) return 'today';
+  const label = new Date(`${dateStr}T00:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+  return dateStr === shiftDateString(today, 1) ? `tomorrow (${label})` : label;
 }
 
-function buildPlanDayReply(schedule) {
-  if (!schedule.blocks.length) {
-    if (!schedule.availableWindows.length) {
-      return "You haven't set today's hours yet — set your capacity first, then ask me to plan your day.";
-    }
-    if (schedule.unscheduled.length) {
-      return `Nothing fit in today's hours — ${schedule.unscheduled.length} pending task${schedule.unscheduled.length === 1 ? '' : 's'} didn't make the cut. Check the Today view for why.`;
-    }
-    return "Your day is clear — nothing pending to schedule.";
-  }
-  const lines = schedule.blocks.map((b) => `${fmtDateTime(b.start)}–${fmtDateTime(b.end)} ${b.title || '(untitled)'}`);
-  return `Here's today:\n${lines.join('\n')}`;
+function scheduleLabel(task) {
+  if (task.kind === 'weekly') return task.repeat === 'weekly' ? 'a weekly task (comes back every week)' : 'a free-time (weekly) task';
+  if (task.repeat === 'everyday') return 'a daily task, every day';
+  if (task.repeat === 'weekdays') return `a daily task on ${task.days.map((d) => d[0].toUpperCase() + d.slice(1, 3)).join(', ')}`;
+  return `a daily task for ${fmtDay(task.date)}`;
 }
 
-function buildFixedCommitmentReply(title, start, end, diff, conflicts) {
-  const parts = [`Added "${title}" at ${fmtDateTime(start)}–${fmtDateTime(end)}.`];
-
-  if (diff.moved.length) {
-    const moves = diff.moved.map((m) => `${m.title || 'a task'} to ${fmtDateTime(m.to.start)}–${fmtDateTime(m.to.end)}`);
-    parts.push(`I moved ${moves.join(', ')}.`);
-  }
-  if (diff.droppedFromSchedule.length) {
-    const dropped = diff.droppedFromSchedule.map((m) => m.title || 'a task');
-    parts.push(`${dropped.join(', ')} no longer fits today and got bumped.`);
-  }
-  if (conflicts.length) {
-    const conflictLines = conflicts
-      .map((c) => `"${title}" ${fmtDateTime(start)}–${fmtDateTime(end)} overlaps "${c.title}" ${fmtDateTime(c.start)}–${fmtDateTime(c.end)}`)
-      .join('; ');
-    parts.push(`⚠️ Conflict: ${conflictLines}. I added it anyway — let me know how you'd like to resolve it.`);
-  }
-
-  return parts.join(' ');
+function buildPostponeReply(task, day) {
+  if (!day) return `Moved "${task.title}" to the back of today's line.`;
+  if (task.kind === 'daily' && task.repeat === 'once') return `Moved "${task.title}" to ${fmtDay(day)}.`;
+  if (task.kind === 'daily') return `"${task.title}" is off until ${fmtDay(day)} — today still counts as missed.`;
+  return `"${task.title}" is off until ${fmtDay(day)}.`;
 }
 
-async function handleIncomingMessage({ rawText, sessionId, workspace: rawWorkspace }) {
-  const workspace = normalizeWorkspace(rawWorkspace);
+function buildTodayReply(summary) {
+  const { queue, stats } = summary;
+  const progress = `${stats.dailyDone} of ${stats.dailyTotal} daily task${stats.dailyTotal === 1 ? '' : 's'} done · ${fmtDuration(stats.trackedSecondsToday)} tracked.`;
+  if (!queue.length) {
+    if (stats.postponed) return `Nothing left right now — ${stats.postponed} task${stats.postponed === 1 ? ' is' : 's are'} postponed. ${progress}`;
+    return stats.dailyTotal ? `You're done for today. ${progress}` : "Nothing on today — add a task and I'll line it up.";
+  }
+  const daily = queue.filter((t) => t.kind === 'daily');
+  const weekly = queue.filter((t) => t.kind === 'weekly');
+  const lines = daily.map((t, i) => {
+    const notes = [];
+    if (t.timerStartedAt) notes.push('timer running');
+    if (t.missedDays) notes.push(`missed ${t.missedDays} day${t.missedDays === 1 ? '' : 's'}`);
+    return `${i + 1}. ${t.title}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+  });
+  if (weekly.length) lines.push(`Free time: ${weekly.map((t) => t.title).join(', ')}`);
+  return `Here's today:\n${lines.join('\n')}\n${progress}`;
+}
+
+// The AI only counts days (0 = today); code picks the date.
+function dayFromOffset(offset, today) {
+  const n = offset == null ? 0 : Number(offset);
+  if (!Number.isInteger(n) || n < 0 || n > taskService.MAX_DAYS_AHEAD) return null;
+  return shiftDateString(today, n);
+}
+
+async function handleIncomingMessage({ rawText, sessionId }) {
   const pending = pendingDeletes.get(sessionId);
   if (pending) {
     pendingDeletes.delete(sessionId); // one-shot: always cleared, confirmed or not
@@ -418,7 +412,7 @@ async function handleIncomingMessage({ rawText, sessionId, workspace: rawWorkspa
     // their mind, or just moved on to something else entirely).
   }
 
-  const context = await buildContext(sessionId, workspace);
+  const context = await buildContext(sessionId);
   const classification = await classifyMessage(rawText, context);
 
   const logged = await Message.create({
@@ -435,179 +429,121 @@ async function handleIncomingMessage({ rawText, sessionId, workspace: rawWorkspa
   }
 
   let reply = classification.reply;
+  const today = todayDateString();
+  const clarify = async (question) => {
+    await sendClarification(question, sessionId);
+    return { status: 'clarification_requested', reply: question, message: logged };
+  };
 
   switch (classification.intent) {
     case 'status_update': {
-      const task = findByTitle(context.pendingTasks, classification.taskTitle);
-      if (task) {
-        task.status = 'done';
-        await task.save();
-        if (task.goalId) {
-          await Goal.findByIdAndUpdate(task.goalId, { lastTouchedAt: new Date() });
+      const task = findByTitle(context.openTasks, classification.taskTitle);
+      if (!task) return clarify("I couldn't find a matching open task — which one do you mean?");
+      const taskStatus = TASK_STATUS_UPDATES.includes(classification.taskStatus) ? classification.taskStatus : null;
+      if (!taskStatus || (taskStatus === 'done' && SKIP_WORDS.test(rawText))) {
+        return clarify(`Just to check — did you finish "${task.title}", or skip it?`);
+      }
+
+      if (taskStatus === 'in_progress') {
+        const { stopped } = await taskService.startTimer(task);
+        reply = `Started the timer on "${task.title}".${stopped.length ? ` Stopped "${stopped[0].title}".` : ''}`;
+      } else if (taskStatus === 'stopped') {
+        const { log } = await taskService.stopTimer(task);
+        reply = log ? `Stopped "${task.title}" — ${fmtDuration(log.seconds)} recorded.` : `"${task.title}" doesn't have a timer running.`;
+      } else if (taskStatus === 'done') {
+        if (schedule.isRepeating(task) && schedule.doneOn(task, today) && !task.timerStartedAt) {
+          reply = `"${task.title}" is already done today.`;
+        } else {
+          const { log } = await taskService.completeTask(task);
+          reply = `Done: "${task.title}".${log && log.seconds ? ` ${fmtDuration(log.seconds)} recorded.` : ''}`;
         }
-        await taskLinks.onTaskStatusChanged(task);
-        await patternObserver.recordCompletion(task);
-        await scheduleService.recalculateForToday();
       } else {
-        reply = "I couldn't find a matching pending task — which one do you mean?";
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
+        const { day } = await taskService.skipTask(task);
+        reply = day ? `Skipped "${task.title}" for today — it comes back tomorrow as missed.` : `Skipped "${task.title}".`;
       }
       break;
     }
 
     case 'reschedule': {
-      const task = findByTitle(context.pendingTasks, classification.taskTitle);
-      if (task) {
-        task.rescheduleCount += 1;
-        await task.save();
-        const goal = task.goalId ? await Goal.findById(task.goalId) : null;
-        await patternObserver.checkRescheduleThreshold(task, goal);
-        await scheduleService.recalculateForToday();
-      } else {
-        reply = "I couldn't find a matching pending task to reschedule — which one do you mean?";
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
+      const task = findByTitle(context.openTasks, classification.taskTitle);
+      if (!task) return clarify("I couldn't find a matching open task to postpone — which one do you mean?");
+      // No day given = tomorrow; 0 = later today (the back of today's line).
+      const days = classification.rescheduleDays == null ? 1 : Number(classification.rescheduleDays);
+      if (!Number.isInteger(days) || days < 0 || days > taskService.MAX_DAYS_AHEAD) {
+        return clarify(`Which day should I move "${task.title}" to?`);
+      }
+      try {
+        const { day } = await taskService.postponeTask(task, days === 0 ? 'later' : shiftDateString(today, days));
+        reply = buildPostponeReply(task, day);
+      } catch (err) {
+        if (err.status !== 400) throw err;
+        return clarify(err.message);
       }
       break;
     }
 
-    case 'new_thought': {
-      if (!classification.extractedTitle) {
-        // The AI's own reply already asks what the task/goal actually is --
-        // don't create anything from a raw meta-request like "create a task for me".
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
-      }
-      const { impact, effortMinutes } = await estimateImpactAndEffort(classification.extractedTitle, null);
-      await Task.create({ title: classification.extractedTitle, workspace, impact, effortMinutes });
-      break;
-    }
-
+    case 'new_thought':
     case 'interruption': {
       if (!classification.extractedTitle) {
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
+        // The AI's own reply already asks what the task actually is -- don't
+        // create anything from a raw meta-request like "create a task for me".
+        return clarify(reply);
       }
-      const { impact, effortMinutes } = await estimateImpactAndEffort(classification.extractedTitle, null);
-      await Task.create({
-        title: classification.extractedTitle,
-        workspace,
-        impact,
-        effortMinutes,
-        deadline: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      });
-      break;
-    }
-
-    case 'fixed_commitment': {
-      if (!classification.extractedTitle) {
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
+      // Something that just came up is for today, at the front of the line.
+      const urgent = classification.intent === 'interruption';
+      const kind = urgent || classification.taskKind === 'daily' ? 'daily' : 'weekly';
+      const date = urgent ? today : kind === 'daily' ? dayFromOffset(classification.taskDayOffset, today) : today;
+      if (!date) return clarify(`Which day is "${classification.extractedTitle}" for?`);
+      const task = await taskService.createTask({ title: classification.extractedTitle, kind, repeat: 'once', date });
+      if (urgent) {
+        task.queuedAt = new Date(0);
+        await task.save();
       }
-
-      const { start, end, confidence } = await extractCommitmentTime(rawText);
-
-      if (!start || confidence < TIME_CONFIDENCE_THRESHOLD) {
-        reply = 'What time is this, exactly?';
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
-      }
-      if (!end) {
-        reply = `Got it — ${classification.extractedTitle} at ${fmtDateTime(start)}. How long is it?`;
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
-      }
-      if (!(end > start)) {
-        reply = "That end time is before the start — can you double check?";
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
-      }
-
-      const { diff, conflicts } = await rescheduler.insertFixedCommitment({
-        title: classification.extractedTitle,
-        start,
-        end,
-        workspace,
-      });
-      reply = buildFixedCommitmentReply(classification.extractedTitle, start, end, diff, conflicts);
+      reply = urgent ? `Added "${task.title}" to the front of today's line.` : `Added "${task.title}" as ${scheduleLabel(task)}.`;
       break;
     }
 
     case 'recurring_task': {
-      if (!classification.extractedTitle) {
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
-      }
+      if (!classification.extractedTitle) return clarify(reply);
       if (!classification.recurrenceFrequency) {
-        reply = 'How often should this repeat — every day, or specific days of the week?';
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
+        return clarify('How often should this repeat — every day, on certain weekdays, or once a week?');
       }
-
       // Guard against the LLM returning garbage day names -- only real
       // weekday strings survive, everything else is silently dropped.
-      const days =
-        classification.recurrenceFrequency === 'weekly'
-          ? classification.recurrenceDays
-              .map((d) => String(d).trim().toLowerCase())
-              .filter((d) => WEEKDAY_NAMES.includes(d))
-          : [];
-
-      if (classification.recurrenceFrequency === 'weekly' && !days.length) {
-        reply = 'Which days of the week?';
-        await sendClarification(reply, sessionId);
-        return { status: 'clarification_requested', reply, message: logged };
-      }
-
-      const { impact, effortMinutes } = await estimateImpactAndEffort(classification.extractedTitle, null);
-      await Task.create({
-        title: classification.extractedTitle,
-        workspace,
-        status: 'template',
-        impact,
-        effortMinutes,
-        recurrence: { enabled: true, frequency: classification.recurrenceFrequency, days },
-      });
-
-      // Don't make the user wait until tomorrow if today already qualifies.
-      await generateTodaysInstances();
-      await scheduleService.recalculateForToday();
-
-      const schedule = classification.recurrenceFrequency === 'daily' ? 'every day' : days.join(', ');
-      reply = `Added "${classification.extractedTitle}" as a recurring task (${schedule}).`;
+      const days = classification.recurrenceDays
+        .map((d) => String(d).trim().toLowerCase())
+        .filter((d) => Task.WEEKDAYS.includes(d));
+      let fields;
+      if (classification.recurrenceFrequency === 'daily') fields = { kind: 'daily', repeat: 'everyday' };
+      else if (days.length) fields = { kind: 'daily', repeat: 'weekdays', days };
+      else fields = { kind: 'weekly', repeat: 'weekly' }; // once a week, any day
+      const task = await taskService.createTask({ title: classification.extractedTitle, ...fields });
+      reply = `Added "${task.title}" as ${scheduleLabel(task)}.`;
       break;
     }
 
     case 'delete_task': {
       if (classification.deleteScope === 'single') {
-        const task = findByTitle(context.pendingTasks, classification.taskTitle);
-        if (!task) {
-          reply = "I couldn't find a matching pending task — which one do you mean?";
-          await sendClarification(reply, sessionId);
-          return { status: 'clarification_requested', reply, message: logged };
-        }
+        const task = findByTitle(context.openTasks, classification.taskTitle);
+        if (!task) return clarify("I couldn't find a matching open task — which one do you mean?");
         pendingDeletes.set(sessionId, { kind: 'task', scope: 'single', taskId: task._id, title: task.title });
         reply = `Delete "${task.title}"? This can't be undone. Reply yes to confirm.`;
       } else if (classification.deleteScope === 'all') {
-        const count = context.pendingTasks.length;
+        const count = context.openTasks.length;
         if (count === 0) {
-          reply = `You don't have any pending ${context.workspaceLabel} tasks to delete.`;
+          reply = "You don't have any open tasks to delete.";
           break;
         }
-        pendingDeletes.set(sessionId, { kind: 'task', scope: 'all', workspace });
-        reply = `Delete all ${count} pending ${context.workspaceLabel} task${count === 1 ? '' : 's'}? This can't be undone. Reply yes to confirm.`;
+        pendingDeletes.set(sessionId, { kind: 'task', scope: 'all', taskIds: context.openTasks.map((t) => t._id) });
+        reply = `Delete all ${count} open task${count === 1 ? '' : 's'}? This can't be undone. Reply yes to confirm.`;
       } else {
         reply = 'Delete which task — or all of them?';
       }
-      await sendClarification(reply, sessionId);
-      return { status: 'clarification_requested', reply, message: logged };
+      return clarify(reply);
     }
 
     case 'plan_day': {
-      const schedule = await scheduleService.recalculateForToday();
-      const withTitles = await scheduleService.withTaskTitles(schedule);
-      reply = buildPlanDayReply(withTitles);
+      reply = buildTodayReply(await taskService.todaySummary());
       break;
     }
 
@@ -658,9 +594,9 @@ exports.listMessages = async (req, res, next) => {
 
 exports.receiveMessage = async (req, res, next) => {
   try {
-    const { text, sessionId, workspace } = req.body;
+    const { text, sessionId } = req.body;
     if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
-    const result = await handleIncomingMessage({ rawText: text, sessionId, workspace });
+    const result = await handleIncomingMessage({ rawText: text, sessionId });
     res.json(result);
   } catch (err) {
     next(err);

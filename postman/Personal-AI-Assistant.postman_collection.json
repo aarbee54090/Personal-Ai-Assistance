@@ -47,6 +47,43 @@
       }
     },
     {
+      "name": "Auth (run Log in first)",
+      "description": "Every /api request needs a signed-in session. Log in once; Postman keeps the session cookie for the other requests. Set email and password in the environment (the account is created with scripts/create-user.js).",
+      "item": [
+        {
+          "name": "Log in",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Who am I",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/me"
+          }
+        },
+        {
+          "name": "Log out",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/logout"
+          }
+        }
+      ]
+    },
+    {
       "name": "Goals",
       "item": [
         {
@@ -240,6 +277,59 @@
               "mode": "raw",
               "raw": "{\n  \"status\": \"done\"\n}"
             }
+          }
+        },
+        {
+          "name": "Skip a task",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"skipped\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Defer a task (comes back by itself on deferUntil)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"deferred\",\n  \"deferUntil\": \"2026-10-02\"\n}"
+            },
+            "description": "deferUntil: 'YYYY-MM-DD' (start of that day, local time), 'YYYY-MM-DDTHH:mm' (local time), or an ISO timestamp with a zone. Leave it out for start of tomorrow. Must be in the future. A fixed-time commitment can't be deferred -- use Move task."
+          }
+        },
+        {
+          "name": "Move task to a day (default tomorrow)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/tasks/{{taskId}}/move",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"date\": \"2026-10-01\"\n}"
+            },
+            "description": "A flexible task is hidden until the start of that day (local time). A fixed-time commitment keeps its clock time on that day. A lead follow-up's date moves with it. Send {} for tomorrow; date = today brings a deferred task back now."
           }
         },
         {

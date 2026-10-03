@@ -1,62 +1,76 @@
 const mongoose = require('mongoose');
-const { WORKSPACES, DEFAULT_WORKSPACE } = require('../utils/workspace');
 
-const TASK_CATEGORIES = ['general', 'sales', 'content', 'seo', 'website', 'admin'];
+// Two kinds of task, both created and edited by hand:
+//   daily  -- has to be done on its day. `repeat` picks the days:
+//             'once'     one day (`date`)
+//             'everyday' every day from `date` on
+//             'weekdays' the weekdays in `days`, from `date` on
+//             A day that passes without it being done is "missed"; the task
+//             stays on Today with a missed count until it's finished.
+//   weekly -- free-time work, done whenever there's room:
+//             'once'     stays on the list until it's done
+//             'weekly'   comes back fresh every week (weeks start Monday)
+// Which tasks show on which day is worked out in services/tasks/schedule.js.
+const TASK_KINDS = ['daily', 'weekly'];
+const REPEATS_BY_KIND = {
+  daily: ['once', 'everyday', 'weekdays'],
+  weekly: ['once', 'weekly'],
+};
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const TASK_STATUSES = ['pending', 'done', 'skipped'];
+// A repeating task keeps this many completion days -- plenty for streaks and
+// the last completion, without the array growing forever.
+const MAX_DONE_DATES = 400;
 
 const taskSchema = new mongoose.Schema(
   {
-    title: { type: String, required: true },
-    // Filters views and chat context only -- the planner schedules every
-    // workspace's tasks together (see utils/workspace.js).
-    workspace: { type: String, enum: WORKSPACES, default: DEFAULT_WORKSPACE },
-    // What kind of work it is. GTS work uses sales/content/seo/website/admin;
-    // 'general' covers everything else, including every older task.
-    category: { type: String, enum: TASK_CATEGORIES, default: 'general' },
-    // Set when the task was created from a GTS record, so finishing it can
-    // update that record (services/gts/taskLinks.js) -- e.g. completing a
-    // follow-up marks its lead contacted.
+    title: { type: String, required: true, trim: true },
+    notes: { type: String, default: '' },
+    kind: { type: String, enum: TASK_KINDS, default: 'weekly' },
+    repeat: { type: String, enum: ['once', 'everyday', 'weekdays', 'weekly'], default: 'once' },
+    days: { type: [String], default: [] },
+    // 'YYYY-MM-DD' (local). A one-day daily task's day; for anything that
+    // repeats, the first day it counts -- nothing before it is ever missed.
+    date: { type: String, default: null },
+    // Repeating tasks only: local days it was finished, oldest first. A
+    // one-off task is finished by `status: 'done'` instead.
+    doneDates: { type: [String], default: [] },
+    // 'skipped' closes a one-off task without doing it (e.g. a follow-up for
+    // a lead that was since won). Repeating tasks stay 'pending' -- their
+    // progress is doneDates.
+    status: { type: String, enum: TASK_STATUSES, default: 'pending' },
+    completedAt: { type: Date, default: null },
+    // Postponed: off Today until this instant.
+    postponedUntil: { type: Date, default: null },
+    // Place in Today's line, oldest first; "postpone to later today" moves it
+    // to the back by setting it to now.
+    queuedAt: { type: Date, default: Date.now },
+    // Set while the timer runs. Stopping it (by hand, or by completing or
+    // postponing) writes a TimeLog and adds to totalSeconds.
+    timerStartedAt: { type: Date, default: null },
+    totalSeconds: { type: Number, default: 0 },
+    // Set when the task was created from a lead or a content item, so
+    // finishing it can update that record (services/gts/taskLinks.js).
     leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead', default: null },
     contentId: { type: mongoose.Schema.Types.ObjectId, ref: 'ContentItem', default: null },
-    productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
-    // Standalone tasks (no goal) are allowed by design.
-    goalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Goal', default: null },
-    impact: { type: Number, min: 1, max: 5, default: null },
-    effortMinutes: { type: Number, default: null },
-    energyRequired: { type: String, enum: ['low', 'medium', 'high'], default: null },
-    deadline: { type: Date, default: null },
-    scheduledFor: { type: Date, default: null },
-    // A fixed-time commitment (e.g. a meeting) is not ranked or placed by
-    // the scheduling engine -- it's carved out of availability first, and
-    // everything else is scheduled around it.
-    fixedStart: { type: Date, default: null },
-    fixedEnd: { type: Date, default: null },
-    recurrence: {
-      enabled: { type: Boolean, default: false },
-      frequency: { type: String, enum: ['daily', 'weekly'], default: null },
-      days: { type: [String], default: [] },
-    },
-    // Set on a generated daily instance, pointing back at its recurring
-    // template (status: 'template') -- lets the planner/pattern layer trace
-    // an instance to the rule that spawned it.
-    recurrenceTemplateId: { type: mongoose.Schema.Types.ObjectId, ref: 'Task', default: null },
-    // 'YYYY-MM-DD' the instance was generated for -- makes recurrenceService
-    // idempotent (won't create a second instance if the job runs twice).
-    instanceDate: { type: String, default: null },
-    status: {
-      type: String,
-      // 'template' is a recurrence rule, not a real task -- every existing
-      // query in the app filters to status:'pending', so a template is
-      // automatically invisible to ranking/scheduling without touching them.
-      enum: ['pending', 'done', 'skipped', 'deferred', 'template'],
-      default: 'pending',
-    },
-    rescheduleCount: { type: Number, default: 0 },
+    skipReason: { type: String, default: null },
     nudgeCountToday: { type: Number, default: 0 },
     lastNudgeAt: { type: Date, default: null },
-    estimateSource: { type: String, enum: ['ai', 'user'], default: 'ai' },
   },
   { timestamps: true }
 );
 
+taskSchema.index({ status: 1 });
+taskSchema.index({ timerStartedAt: 1 });
+
+// Work that still belongs to its lead/content item. Used wherever a GTS
+// record looks for "its" open task.
+const OPEN_STATUSES = ['pending'];
+
 module.exports = mongoose.model('Task', taskSchema);
-module.exports.TASK_CATEGORIES = TASK_CATEGORIES;
+module.exports.TASK_KINDS = TASK_KINDS;
+module.exports.REPEATS_BY_KIND = REPEATS_BY_KIND;
+module.exports.WEEKDAYS = WEEKDAYS;
+module.exports.TASK_STATUSES = TASK_STATUSES;
+module.exports.OPEN_STATUSES = OPEN_STATUSES;
+module.exports.MAX_DONE_DATES = MAX_DONE_DATES;

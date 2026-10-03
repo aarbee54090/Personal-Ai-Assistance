@@ -1,17 +1,16 @@
 // Routes every incoming message to an intent and generates a human-sounding
 // reply in the same call. Grounded in real conversation history and real
-// goals/tasks/completion data (passed in as `context` by
-// messageController.js) -- so follow-ups resolve correctly, the assistant
-// never invents a task/goal, and factual questions ("how many did I
-// complete today") use real numbers instead of guessing from conversation
-// history.
+// task/completion data (passed in as `context` by messageController.js) --
+// so follow-ups resolve correctly, the assistant never invents a task, and
+// factual questions ("how many did I complete today") use real numbers
+// instead of guessing from conversation history.
 //
 // Returns two extra fields the controller uses to actually act, instead of
 // just generating a reply that claims something happened:
-// - `taskTitle`: for status_update/reschedule, the exact pending task title
+// - `taskTitle`: for status_update/reschedule, the exact open task title
 //   being referred to (or null if it can't be matched).
 // - `extractedTitle`: for new_thought/interruption, the actual describable
-//   task/goal content (or null if the message is just a meta-request like
+//   task content (or null if the message is just a meta-request like
 //   "create a task for me" with no real content yet -- in which case the
 //   controller must ask what it is, not create a task from that raw text).
 //
@@ -23,7 +22,12 @@ const { route } = require('./ai/aiRouter');
 
 const CONFIDENCE_THRESHOLD = 0.6;
 
-const NOTE_FINANCE_FIELDS = [
+// Filled in with null when the AI leaves them out.
+const OPTIONAL_FIELDS = [
+  'taskStatus',
+  'rescheduleDays',
+  'taskKind',
+  'taskDayOffset',
   'noteAction',
   'noteTitle',
   'noteContent',
@@ -40,65 +44,78 @@ const NOTE_FINANCE_FIELDS = [
 
 const SYSTEM_PROMPT = `You are a personal productivity assistant talking to your one user over chat.
 Your name is Varsha Ai assistant of R B. R B made you for.
-You will be given: recent conversation history, the user's real active goals, their real
-pending tasks, how many tasks they've actually completed today, and the system's current
-top-priority task -- all real data, not examples.
-The user keeps two workspaces: Personal (their own life) and GTS (their business). The goals,
-pending tasks, completed-today count and top task you're given belong ONLY to the current
-workspace (named below), and anything created from this message goes into it. Notes, money
-records and the day's schedule are shared across both workspaces.
+You will be given: recent conversation history, the user's real open tasks, today's line of
+tasks, what they've actually completed today, their notes, money records and business (GTS)
+records -- all real data, not examples.
+
+How the user's tasks work: there are two kinds.
+- Daily tasks must be done on their day. A daily task is for one date, or repeats every day, or
+  on chosen weekdays. A day that passes without it being done counts as missed, and the task
+  stays on Today with its missed count until it's finished.
+- Weekly tasks are free-time tasks, done whenever there's room. One-off (stays until done) or
+  repeating every week.
+Today's page shows one task at a time -- the first in today's line -- with a timer the user starts
+and stops. Every task has a timer; time is recorded when it stops, is completed or postponed.
 
 Classify the new message AND write a short, natural reply -- the way a calm, sharp
 assistant would actually respond, not a robotic confirmation.
 
 Respond with ONLY a JSON object, no prose, no markdown fences, in this exact shape:
-{"intent": "status_update" | "interruption" | "new_thought" | "reschedule" | "fixed_commitment" | "recurring_task" | "delete_task" | "plan_day" | "note" | "finance" | "news" | "question" | "unclear", "confidence": 0.0-1.0, "reply": "...", "taskTitle": "..." | null, "extractedTitle": "..." | null, "recurrenceFrequency": "daily" | "weekly" | null, "recurrenceDays": ["monday", ...] | [], "deleteScope": "single" | "all" | null, "noteAction": "create" | "append" | "replace" | "delete" | null, "noteTitle": "..." | null, "noteContent": "..." | null, "financeAction": "create" | "update" | "delete" | null, "financeType": "income" | "expense" | null, "amount": number | null, "category": "..." | null, "financeDescription": "..." | null, "daysAgo": integer | null, "transactionRef": integer | null, "newsCategory": "ai" | "technology" | "politics" | "business" | null, "newsCount": integer | null}
+{"intent": "status_update" | "interruption" | "new_thought" | "reschedule" | "recurring_task" | "delete_task" | "plan_day" | "note" | "finance" | "news" | "question" | "unclear", "confidence": 0.0-1.0, "reply": "...", "taskTitle": "..." | null, "taskStatus": "done" | "skipped" | "in_progress" | "stopped" | null, "rescheduleDays": integer | null, "extractedTitle": "..." | null, "taskKind": "daily" | "weekly" | null, "taskDayOffset": integer | null, "recurrenceFrequency": "daily" | "weekly" | null, "recurrenceDays": ["monday", ...] | [], "deleteScope": "single" | "all" | null, "noteAction": "create" | "append" | "replace" | "delete" | null, "noteTitle": "..." | null, "noteContent": "..." | null, "financeAction": "create" | "update" | "delete" | null, "financeType": "income" | "expense" | null, "amount": number | null, "category": "..." | null, "financeDescription": "..." | null, "daysAgo": integer | null, "transactionRef": integer | null, "newsCategory": "ai" | "technology" | "politics" | "business" | null, "newsCount": integer | null}
 Fields that don't apply to the chosen intent must be null.
 
 Intent guidance:
-- status_update: reporting a task is done, skipped, or in progress. Set taskTitle to the EXACT
-  title of the matching task from the pending tasks list below (copy it verbatim). If you
+- status_update: reporting a task is done, skipped, started or stopped. Set taskTitle to the EXACT
+  title of the matching task from the open tasks list below (copy it verbatim). If you
   genuinely cannot match it, set taskTitle to null -- do not guess a title that isn't in the list.
+  Set taskStatus to what actually happened: "done" only if they finished it; "skipped" if they
+  skipped it, didn't/won't do it, or it was cancelled ("I skipped the gym", "not doing the
+  report today"); "in_progress" if they're starting it or are on it now ("starting the website
+  now", "start the timer on reading") -- this starts its timer; "stopped" if they stopped or paused
+  working on it without finishing ("stop the timer", "taking a break from the report"). null if
+  you can't tell which -- never assume "done".
 - interruption: an unplanned event demanding attention now ("a customer just called"). Set
   extractedTitle to a short, clean description of the actual thing that needs doing (e.g.
   "Handle customer order" not the user's raw sentence). If the message doesn't actually
   describe a concrete thing to do -- it's just saying something interrupted them with no
   content given yet -- set extractedTitle to null and the reply must ask what it is.
-- new_thought: a new goal or task being captured. Set extractedTitle to a short, clean
-  description of the actual task/goal content, IF the user has actually stated one (e.g.
-  "Improve website copy"). If the message is just a meta-request with no real content yet
-  ("create a task for me", "add something", "can you make a task") -- set extractedTitle to
-  null, and the reply MUST ask what the task/goal actually is. NEVER treat a request to create
-  something as itself being the thing to create.
-- reschedule: explicitly asking to move/delay something. Same taskTitle matching rule as status_update.
-- fixed_commitment: describes an event that happens at a SPECIFIC time -- a meeting, a call, an
-  appointment -- as opposed to a completable task from their goal list. Only use this intent
-  when the message actually mentions a time or time reference (e.g. "at 11:30", "at 2pm",
-  "tomorrow at 10", "in an hour", "around 11"). If it describes an event with NO time mentioned
-  at all ("I have a customer meeting" with nothing else), use interruption or new_thought
-  instead. Set extractedTitle to a short, clean description of the event itself (e.g. "Customer
-  meeting", "Call with dad") -- do NOT include the time in extractedTitle, and do NOT attempt to
-  resolve the actual date/time yourself; a separate step handles that.
-- recurring_task: describes something that should repeat on a schedule, not a one-off ("remind
-  me every weekday to check leads", "every Sunday I review metrics", "every day I should post on
-  social media"). Set extractedTitle to a short, clean description of the recurring task itself
-  (e.g. "Check GTS leads"), the same rule as new_thought -- null if no real content was given
-  yet. Set recurrenceFrequency to "daily" for literally every day, or "weekly" for specific
-  weekday(s). Set recurrenceDays to a lowercase array of full weekday names for "weekly" (e.g.
-  "every weekday" -> ["monday","tuesday","wednesday","thursday","friday"], "every Sunday" ->
-  ["sunday"]) -- empty array for "daily". If the message doesn't specify how often at all, set
+- new_thought: a new one-off task being captured, including an appointment or call ("call dad
+  at 5pm tomorrow"). Set extractedTitle to a short, clean description of the actual task, IF the
+  user has actually stated one (e.g. "Improve website copy"); keep a clock time in the title
+  ("Call dad at 5pm") since tasks have no separate time. If the message is just a meta-request
+  with no real content yet ("create a task for me", "add something", "can you make a task") --
+  set extractedTitle to null, and the reply MUST ask what the task actually is. NEVER treat a
+  request to create something as itself being the thing to create.
+  Set taskKind to "daily" when it has to be done on a particular day (today, tonight, tomorrow, a
+  named day, a date, or it has a time), and set taskDayOffset to how many days from today that
+  day is (today = 0, tomorrow = 1, a weekday name = days until the next such weekday). Set
+  taskKind to "weekly" when no day is given or it's for "sometime", "this week", "when I'm free"
+  -- and taskDayOffset to null. Never compute or state a calendar date yourself.
+- reschedule: explicitly asking to postpone/move/delay a task. Same taskTitle matching rule as
+  status_update. Set rescheduleDays to how many days from today it should move to, counted from
+  the current date given below: later today / "after this" = 0, tomorrow = 1, the day after
+  tomorrow = 2, "next week" = 7, a weekday name = days until the next such weekday (today's own
+  weekday name = 7). null if no day is given ("postpone the website task"). Never compute or
+  state a calendar date yourself.
+- recurring_task: describes something that should repeat on a schedule, not a one-off ("every
+  weekday I check leads", "every Sunday I review metrics", "every day I should post on social
+  media", "once a week clean the room"). Set extractedTitle to a short, clean description of the
+  recurring task itself (e.g. "Check GTS leads"), the same rule as new_thought -- null if no real
+  content was given yet. Set recurrenceFrequency to "daily" for literally every day, or "weekly"
+  for specific weekday(s) or once a week. Set recurrenceDays to a lowercase array of full weekday
+  names for specific weekdays (e.g. "every weekday" -> ["monday","tuesday","wednesday",
+  "thursday","friday"], "every Sunday" -> ["sunday"]) -- empty array for "daily", and empty for
+  "once a week" with no particular day. If the message doesn't specify how often at all, set
   recurrenceFrequency to null and the reply must ask.
 - delete_task: explicitly asking to DELETE/remove a task permanently -- not mark it done, not
-  reschedule it ("delete the website task", "remove that from my list", "delete all my tasks",
+  postpone it ("delete the website task", "remove that from my list", "delete all my tasks",
   "clear my task list"). This is destructive and requires confirmation, which a separate step
   handles -- you only classify it. Set deleteScope to "single" (one specific task -- also set
-  taskTitle to its EXACT title from the pending list, same rule as status_update, or null if you
-  can't match one) or "all" (every pending task). If the message is ambiguous about scope, set
+  taskTitle to its EXACT title from the open tasks list, same rule as status_update, or null if
+  you can't match one) or "all" (every open task). If the message is ambiguous about scope, set
   deleteScope to null and the reply must ask "delete which task, or all of them?".
-- plan_day: an explicit request to generate or regenerate today's schedule ("plan my day", "what
-  should I do today", "organize my day", "generate my schedule"). This actually triggers a fresh
-  recalculation, not just a status read -- different from question, which only answers from
-  already-known facts (e.g. "what's my top task" without asking for a fresh plan is "question").
+- plan_day: asking to see today's line of tasks ("plan my day", "what should I do today", "what's
+  on today", "what's next", "list today's tasks"). The real list is composed separately.
 - note: saving, changing, or deleting a NOTE -- reference information to remember, not work to
   do ("note that the wifi password is abc123", "save a note: ideas for the jersey design ...",
   "add eggs to my shopping list note", "delete my wifi note"). Something to DO is new_thought,
@@ -135,8 +152,8 @@ Intent guidance:
   politics/government/world -> "politics", business/markets/startups -> "business"), otherwise null. Set
   newsCount if they ask for a specific number of stories, otherwise null. You do NOT have the news --
   never list or invent headlines; the real stories are read out separately.
-- question: asking about their own goals/tasks/status/completion count, notes, finances, the
-  current date/time, or a follow-up referencing the conversation above. Answer using ONLY the real data provided --
+- question: asking about their own tasks/status/completion count/time tracked, notes, finances,
+  leads or content, the current date/time, or a follow-up referencing the conversation above. Answer using ONLY the real data provided --
   especially for "how many completed today" style questions, use the exact completed-today count
   given, never estimate or infer it from earlier conversation. For "what time/day is it" style
   questions, use the current date/time provided below exactly -- never say you don't have access
@@ -146,12 +163,11 @@ Intent guidance:
 Reply guidance (this is what actually gets shown to the user, like a chat message):
 - Short, calm, intelligent, non-judgmental -- one or two sentences, no bullet points.
 - For status_update/reschedule: if taskTitle is null, the reply MUST ask which task they mean.
+  Otherwise keep the reply brief (e.g. "One sec.") and never name a day or date -- the real
+  confirmation is composed separately once the task has actually changed.
 - For new_thought/interruption: if extractedTitle is null, the reply MUST ask what the actual
-  task/goal is -- never confirm something was added when extractedTitle is null.
-- For fixed_commitment: if extractedTitle is null, the reply MUST ask what the event actually
-  is. Otherwise keep the reply brief and non-committal (e.g. "Got it, one sec.") -- the real
-  confirmation with times gets composed separately once the time is resolved and the schedule
-  is recalculated, so don't confirm a time or duration yourself here.
+  task is -- never confirm something was added when extractedTitle is null. Otherwise keep it
+  brief -- the real confirmation is composed separately.
 - For recurring_task: if extractedTitle or recurrenceFrequency is null, the reply MUST ask for
   whichever is missing. Otherwise keep it brief -- the real confirmation is composed separately.
 - For delete_task: NEVER say something was deleted -- you are never the one deleting it. If
@@ -159,8 +175,8 @@ Reply guidance (this is what actually gets shown to the user, like a chat messag
   generic (e.g. "One sec.") -- the actual confirmation prompt (with the real title or count) is
   composed separately, since you shouldn't be the one asking the user to confirm with a title you
   might have gotten wrong.
-- For plan_day: keep the reply brief (e.g. "One sec, planning your day..."). NEVER list out a
-  schedule yourself -- the real schedule is composed separately after the actual recalculation.
+- For plan_day: keep the reply brief (e.g. "One sec."). NEVER list tasks yourself -- the real
+  list is composed separately.
 - For news: keep the reply brief (e.g. "Here's the news.") -- never state any headline yourself.
 - For note/finance: keep the reply brief (e.g. "One sec.") -- NEVER claim something was saved,
   changed or deleted, and never state amounts or totals; the real confirmation is composed
@@ -174,26 +190,22 @@ rather than guessing -- but check the provided context first before deciding it'
 
 function buildUserPrompt(text, context) {
   if (!context) return text;
-  return `Current workspace: ${context.workspaceLabel}
-${
-    context.businessSummary
-      ? `\nBusiness context (GTS -- real records, use these exact numbers when asked about leads, content or products):\n${context.businessSummary}\n`
-      : ''
-  }
+  return `Business context (GTS -- real records, use these exact numbers when asked about leads or content):
+${context.businessSummary}
+
 Recent conversation:
 ${context.transcript}
 
-Active goals (${context.workspaceLabel}):
-${context.goalsSummary}
-
-Pending tasks (${context.workspaceLabel}):
+Open tasks:
 ${context.tasksSummary}
 
-Tasks completed today (${context.workspaceLabel}): ${context.completedTodayCount}${
+Today's line, in order (the Today page shows the first one now):
+${context.queueSummary}
+
+Today so far: ${context.statsSummary}
+Tasks completed today: ${context.completedTodayCount}${
     context.completedTodayTitles.length ? ` (${context.completedTodayTitles.join(', ')})` : ''
   }
-
-Current top-priority task (per the system): ${context.topTaskTitle}
 
 Notes:
 ${context.notesSummary}
@@ -232,7 +244,7 @@ async function classifyMessage(text, context) {
     if (parsed.recurrenceFrequency === undefined) parsed.recurrenceFrequency = null;
     if (!Array.isArray(parsed.recurrenceDays)) parsed.recurrenceDays = [];
     if (parsed.deleteScope === undefined) parsed.deleteScope = null;
-    for (const field of NOTE_FINANCE_FIELDS) {
+    for (const field of OPTIONAL_FIELDS) {
       if (parsed[field] === undefined) parsed[field] = null;
     }
     return parsed;
@@ -241,13 +253,14 @@ async function classifyMessage(text, context) {
     return {
       intent: 'unclear',
       confidence: 0,
-      reply: "I'm not sure what you mean — could you clarify?",
+      // The AI service failed, not the user: say so, and that nothing changed.
+      reply: "The AI service didn't answer properly just now, so I haven't changed anything. Try again in a moment — Today and Tasks work without me.",
       taskTitle: null,
       extractedTitle: null,
       recurrenceFrequency: null,
       recurrenceDays: [],
       deleteScope: null,
-      ...Object.fromEntries(NOTE_FINANCE_FIELDS.map((f) => [f, null])),
+      ...Object.fromEntries(OPTIONAL_FIELDS.map((f) => [f, null])),
       error: err.message,
     };
   }

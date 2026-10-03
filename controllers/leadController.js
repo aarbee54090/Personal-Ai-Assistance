@@ -1,7 +1,6 @@
 const mongoose = require('mongoose');
 const Lead = require('../models/Lead');
 const Task = require('../models/Task');
-const scheduleService = require('../services/planner/scheduleService');
 const taskLinks = require('../services/gts/taskLinks');
 const { researchLeads, findDuplicate } = require('../services/gts/leadResearch');
 const { getProfile } = require('../services/gts/businessContext');
@@ -20,7 +19,7 @@ const { todayDateString, shiftDateString } = require('../utils/today');
 const { LEAD_STATUSES, LEAD_PRIORITIES, OPEN_LEAD_STATUSES } = Lead;
 const CLOSED = ['won', 'lost'];
 // First contact for freshly researched leads: best fits first, spread over
-// three days so a batch doesn't flood one day's plan.
+// three days so a batch doesn't flood one day.
 const FIRST_CONTACT_OFFSET = { high: 0, medium: 1, low: 2 };
 
 function escapeRegex(s) {
@@ -94,7 +93,7 @@ exports.listLeads = async (req, res, next) => {
 exports.getLead = async (req, res, next) => {
   try {
     const lead = await findLead(req.params.id);
-    const tasks = await Task.find({ leadId: lead._id }, 'title status deadline updatedAt').sort({ createdAt: -1 }).limit(20);
+    const tasks = await Task.find({ leadId: lead._id }, 'title status date updatedAt').sort({ createdAt: -1 }).limit(20);
     res.json({ ...lead.toObject(), tasks });
   } catch (err) {
     next(err);
@@ -114,7 +113,6 @@ exports.createLead = async (req, res, next) => {
     const lead = await Lead.create({ ...fields, source: 'manual' });
     if (isDateString(req.body.followUpOn) && !CLOSED.includes(lead.status)) {
       await taskLinks.scheduleFollowUp(lead, req.body.followUpOn);
-      await scheduleService.recalculateForToday();
     }
     res.status(201).json(await Lead.findById(lead._id));
   } catch (err) {
@@ -136,7 +134,7 @@ exports.updateLead = async (req, res, next) => {
     await lead.save();
 
     if (wasOpen && CLOSED.includes(lead.status)) {
-      if (await taskLinks.closeLeadFollowUps(lead._id)) await scheduleService.recalculateForToday();
+      await taskLinks.closeLeadFollowUps(lead._id);
     } else {
       await taskLinks.refreshFollowUpTask(lead);
     }
@@ -146,13 +144,12 @@ exports.updateLead = async (req, res, next) => {
   }
 };
 
-// Pending follow-ups die with the lead; finished ones stay as history.
+// Open follow-ups die with the lead; finished ones stay as history.
 exports.deleteLead = async (req, res, next) => {
   try {
     const lead = await findLead(req.params.id);
-    const removed = await Task.deleteMany({ leadId: lead._id, status: 'pending' });
+    const removed = await Task.deleteMany({ leadId: lead._id, status: { $in: Task.OPEN_STATUSES } });
     await lead.deleteOne();
-    if (removed.deletedCount) await scheduleService.recalculateForToday();
     res.json({ status: 'deleted', tasksRemoved: removed.deletedCount });
   } catch (err) {
     next(err);
@@ -170,7 +167,6 @@ exports.scheduleFollowUp = async (req, res, next) => {
       date = shiftDateString(todayDateString(), followUpDays || 3);
     }
     const task = await taskLinks.scheduleFollowUp(lead, date);
-    await scheduleService.recalculateForToday();
     res.json({ lead: await Lead.findById(lead._id), task });
   } catch (err) {
     next(err);
@@ -236,7 +232,6 @@ exports.bulkCreate = async (req, res, next) => {
         skipped.push({ name, reason: err.message });
       }
     }
-    if (createTasks && created.length) await scheduleService.recalculateForToday();
     res.status(201).json({ created, skipped });
   } catch (err) {
     next(err);

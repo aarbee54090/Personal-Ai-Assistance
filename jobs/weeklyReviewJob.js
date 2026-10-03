@@ -8,16 +8,20 @@ const env = require('../config/env');
 let lastRunAt = null;
 
 function scheduleWeeklyReview() {
-  cron.schedule('0 18 * * *', async () => {
-    const dueForReview =
-      !lastRunAt ||
-      Date.now() - lastRunAt > env.weeklyReviewIntervalDays * 24 * 60 * 60 * 1000;
+  cron.schedule(
+    '0 18 * * *',
+    async () => {
+      const dueForReview =
+        !lastRunAt ||
+        Date.now() - lastRunAt > env.weeklyReviewIntervalDays * 24 * 60 * 60 * 1000;
 
-    if (dueForReview) {
-      await runWeeklyReview();
-      lastRunAt = Date.now();
-    }
-  });
+      if (dueForReview) {
+        await runWeeklyReview().catch((err) => console.error('[weeklyReviewJob] failed:', err.message));
+        lastRunAt = Date.now();
+      }
+    },
+    { timezone: env.timezone }
+  );
 }
 
 module.exports = scheduleWeeklyReview;

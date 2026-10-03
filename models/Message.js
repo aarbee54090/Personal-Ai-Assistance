@@ -26,7 +26,6 @@ const messageSchema = new mongoose.Schema(
     },
     confidence: { type: Number, default: null },
     relatedTaskId: { type: mongoose.Schema.Types.ObjectId, ref: 'Task', default: null },
-    relatedGoalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Goal', default: null },
   },
   { timestamps: true }
 );

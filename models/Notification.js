@@ -15,7 +15,6 @@ const notificationSchema = new mongoose.Schema(
     title: { type: String, required: true },
     body: { type: String, default: '' },
     relatedTaskId: { type: mongoose.Schema.Types.ObjectId, ref: 'Task', default: null },
-    relatedGoalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Goal', default: null },
     read: { type: Boolean, default: false },
   },
   { timestamps: true }

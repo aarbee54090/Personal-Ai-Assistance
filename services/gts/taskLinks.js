@@ -1,18 +1,19 @@
-// Connects GTS records (leads, content, products) to ordinary Tasks, so the
-// existing priority engine + planner schedule GTS work with no special
-// cases. The task is the single source of truth for "what's next":
-//   - a lead's nextFollowUpAt only mirrors its pending follow-up task's
-//     deadline (syncLeadFollowUp), it's never set independently;
+// Connects leads and content items to ordinary Tasks, so business work
+// shows up on Today like everything else. The task is the single source of
+// truth for "what's next":
+//   - a lead's nextFollowUpAt only mirrors its open follow-up task's day
+//     (syncLeadFollowUp), it's never set independently;
 //   - finishing a linked task updates its record (onTaskStatusChanged).
+// A follow-up is a one-day daily task on its follow-up date; a content task
+// is a one-day daily task the day before the piece goes out, or a weekly
+// (free-time) task when the piece has no date yet.
 
 const Task = require('../../models/Task');
 const Lead = require('../../models/Lead');
 const ContentItem = require('../../models/ContentItem');
 const { todayDateString, shiftDateString, localDateString, dueDateFor } = require('../../utils/today');
 
-const IMPACT_BY_PRIORITY = { high: 5, medium: 4, low: 3 };
-const EFFORT_BY_FORMAT = { reel: 60, carousel: 45, post: 30, story: 15, blog: 90, article: 90 };
-const FOLLOW_UP_MINUTES = 15;
+const { OPEN_STATUSES } = Task;
 
 function followUpTitle(lead) {
   return lead.status === 'new' ? `Contact ${lead.name}` : `Follow up with ${lead.name}`;
@@ -20,95 +21,64 @@ function followUpTitle(lead) {
 
 async function syncLeadFollowUp(leadId) {
   if (!leadId) return;
-  const next = await Task.findOne({ leadId, status: 'pending' }).sort({ deadline: 1 });
-  await Lead.updateOne({ _id: leadId }, { $set: { nextFollowUpAt: next ? next.deadline : null } });
+  const next = await Task.findOne({ leadId, status: { $in: OPEN_STATUSES } }).sort({ date: 1 });
+  await Lead.updateOne({ _id: leadId }, { $set: { nextFollowUpAt: next && next.date ? dueDateFor(next.date) : null } });
 }
 
-// One pending follow-up per lead: scheduling again moves the existing task
+// One open follow-up per lead: scheduling again moves the existing task
 // rather than stacking a second one.
 async function scheduleFollowUp(lead, dateStr) {
-  const deadline = dueDateFor(dateStr);
-  let task = await Task.findOne({ leadId: lead._id, status: 'pending' });
+  let task = await Task.findOne({ leadId: lead._id, status: { $in: OPEN_STATUSES } });
   if (task) {
-    task.deadline = deadline;
-    task.title = followUpTitle(lead);
+    task.set({ title: followUpTitle(lead), kind: 'daily', repeat: 'once', days: [], date: dateStr, postponedUntil: null });
     await task.save();
   } else {
-    task = await Task.create({
-      title: followUpTitle(lead),
-      workspace: 'gts',
-      category: 'sales',
-      leadId: lead._id,
-      impact: IMPACT_BY_PRIORITY[lead.priority] || 4,
-      effortMinutes: FOLLOW_UP_MINUTES,
-      estimateSource: 'user',
-      deadline,
-    });
+    task = await Task.create({ title: followUpTitle(lead), kind: 'daily', repeat: 'once', date: dateStr, leadId: lead._id });
   }
   await syncLeadFollowUp(lead._id);
   return task;
 }
 
-// Keeps a lead's pending follow-up in step with edits to the lead (renamed,
-// re-prioritised, or first contact made so "Contact" becomes "Follow up").
+// Keeps a lead's open follow-up in step with edits to the lead (renamed, or
+// first contact made so "Contact" becomes "Follow up").
 async function refreshFollowUpTask(lead) {
-  const tasks = await Task.find({ leadId: lead._id, status: 'pending' });
-  for (const task of tasks) {
-    task.title = followUpTitle(lead);
-    task.impact = IMPACT_BY_PRIORITY[lead.priority] || 4;
-    await task.save();
-  }
+  await Task.updateMany({ leadId: lead._id, status: { $in: OPEN_STATUSES } }, { $set: { title: followUpTitle(lead) } });
 }
 
-// A closed deal needs no more chasing: pending follow-ups are skipped (not
-// deleted, so the history of what was planned stays).
+// A closed deal needs no more chasing: open follow-ups are skipped (not
+// deleted, so the history of what was planned stays). A running timer on one
+// is stopped and recorded like any other.
 async function closeLeadFollowUps(leadId) {
-  const result = await Task.updateMany({ leadId, status: 'pending' }, { $set: { status: 'skipped' } });
+  const { skipTask } = require('../tasks/taskService'); // required here: taskService requires this module
+  const open = await Task.find({ leadId, status: { $in: OPEN_STATUSES } });
+  for (const task of open) await skipTask(task);
   await syncLeadFollowUp(leadId);
-  return result.modifiedCount;
+  return open.length;
 }
 
-// Content is due the day before it's scheduled to go out (never in the
-// past); unscheduled content gets no deadline and competes on impact alone.
-function contentDeadline(item) {
+// The day before the piece goes out, never in the past; null = no date yet.
+function contentTaskDay(item) {
   if (!item.scheduledFor) return null;
   const dayBefore = shiftDateString(localDateString(item.scheduledFor), -1);
   const today = todayDateString();
-  return dueDateFor(dayBefore < today ? today : dayBefore);
+  return dayBefore < today ? today : dayBefore;
 }
 
 async function createContentTask(item) {
-  const existing = await Task.findOne({ contentId: item._id, status: 'pending' });
+  const existing = await Task.findOne({ contentId: item._id, status: { $in: OPEN_STATUSES } });
   if (existing) return { task: existing, created: false };
+  const day = contentTaskDay(item);
   const task = await Task.create({
     title: `Create ${item.format}: ${item.title}`,
-    workspace: 'gts',
-    category: 'content',
+    kind: day ? 'daily' : 'weekly',
+    repeat: 'once',
+    date: day || todayDateString(),
     contentId: item._id,
-    impact: 3,
-    effortMinutes: EFFORT_BY_FORMAT[item.format] || 30,
-    estimateSource: 'user',
-    deadline: contentDeadline(item),
   });
   if (['idea', 'planned'].includes(item.status)) {
     item.status = 'ready_for_creation';
     await item.save();
   }
-  return { task, created: true };
-}
-
-async function createSeoTask(product, missing = []) {
-  const existing = await Task.findOne({ productId: product._id, status: 'pending' });
-  if (existing) return { task: existing, created: false };
-  const task = await Task.create({
-    title: `Finish SEO for ${product.name}${missing.length ? ` (${missing.slice(0, 3).join(', ').toLowerCase()})` : ''}`,
-    workspace: 'gts',
-    category: 'seo',
-    productId: product._id,
-    impact: 3,
-    effortMinutes: 40,
-    estimateSource: 'user',
-  });
   return { task, created: true };
 }
 
@@ -146,8 +116,6 @@ module.exports = {
   syncLeadFollowUp,
   closeLeadFollowUps,
   createContentTask,
-  createSeoTask,
   onTaskStatusChanged,
   onTasksRemoved,
-  FOLLOW_UP_MINUTES,
 };

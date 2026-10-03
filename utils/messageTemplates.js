@@ -1,14 +1,29 @@
 // Exact wording patterns from design doc Section 9.
 // Tone: short, calm, intelligent, non-judgmental.
 
+function fmtDuration(seconds) {
+  const minutes = Math.round(seconds / 60);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
+
 module.exports = {
-  morning: (hours, topTaskTitle) =>
-    `\u2600\ufe0f You have ${hours} hours today.\n#1: ${topTaskTitle}.\nThis has the highest impact right now.`,
+  fmtDuration,
 
-  reminder: (taskTitle) => `\ud83d\udd14 ${taskTitle}.\nStill doing this, or move it?`,
+  reminder: (taskTitle) => `🔔 Next up: ${taskTitle}.\nStart it now, or postpone it?`,
 
-  evening: (completedCount, pendingCount) =>
-    `\ud83c\udf19 Quick review:\n\u2705 ${completedCount} completed\n\u23f3 ${pendingCount} pending\nWant to move the pending tasks to tomorrow?`,
+  // open: [{ title, missedDays }] -- daily tasks still due today.
+  evening: ({ dailyDone, dailyTotal, trackedSeconds, open }) => {
+    const lines = [`🌙 Today: ${dailyDone} of ${dailyTotal} daily task${dailyTotal === 1 ? '' : 's'} done · ${fmtDuration(trackedSeconds)} tracked.`];
+    if (open.length) {
+      lines.push(`Still open: ${open.map((t) => (t.missedDays ? `${t.title} (missed ${t.missedDays} day${t.missedDays === 1 ? '' : 's'})` : t.title)).join(', ')}.`);
+      lines.push("Anything left tonight carries over to tomorrow as missed.");
+    } else if (dailyTotal) {
+      lines.push('Every daily task is done. ✅');
+    }
+    return lines.join('\n');
+  },
 
-  proactive: (message) => `\ud83e\udde0 ${message}`,
+  proactive: (message) => `🧠 ${message}`,
 };

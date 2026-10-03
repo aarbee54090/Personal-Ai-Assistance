@@ -1,6 +1,5 @@
 const NewsArticle = require('../../models/NewsArticle');
 const NewsRun = require('../../models/NewsRun');
-const Goal = require('../../models/Goal');
 const { ensureDefaultSources, getEnabledSources } = require('./sourceManager');
 const { collectAll } = require('./newsCollector');
 const { deduplicate } = require('./newsDeduplicator');
@@ -25,12 +24,6 @@ const EXPIRY_DAYS = { discard: 3, maybe: 7, show: 30, priority: 30 };
 const RECENT_SHOWN_DAYS = 3;
 
 let activeRun = null;
-
-// Goals created through chat sometimes embed a long description in the
-// title ("X Description: ..."); only the short name is useful to the AI.
-function shortGoalTitle(title) {
-  return String(title).split(/\s+Description:/i)[0].trim().slice(0, 80);
-}
 
 function fallbackSummary(snippet) {
   return firstSentences(snippet, 2).slice(0, 400);
@@ -75,8 +68,9 @@ async function execute(run) {
 
   await ensureDefaultSources();
   const prefs = await getPreferences();
-  const goals = await Goal.find({ status: 'active' });
-  const goalTitles = goals.map((g) => shortGoalTitle(g.title));
+  // The rating and summary prompts can take the reader's goals; the app
+  // no longer keeps any.
+  const goalTitles = [];
 
   // 1. Collect
   await setStep('collecting');
@@ -199,4 +193,4 @@ function isRunning() {
   return !!activeRun;
 }
 
-module.exports = { startRun, isRunning, shortGoalTitle };
+module.exports = { startRun, isRunning };

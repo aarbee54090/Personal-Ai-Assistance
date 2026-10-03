@@ -1,80 +1,42 @@
+const mongoose = require('mongoose');
 const Task = require('../models/Task');
-const Goal = require('../models/Goal');
-const Capacity = require('../models/Capacity');
-const { estimateImpactAndEffort } = require('../services/aiEstimationService');
-const { getTopTask, rankTasks } = require('../services/priorityEngine');
-const { generateTodaysInstances } = require('../services/recurrenceService');
-const patternObserver = require('../services/patternObserver');
-const scheduleService = require('../services/planner/scheduleService');
-const taskLinks = require('../services/gts/taskLinks');
-const { todayDateString } = require('../utils/today');
-const { normalizeWorkspace, workspaceFilter } = require('../utils/workspace');
+const taskService = require('../services/tasks/taskService');
+const { describeTask } = require('../services/tasks/schedule');
+const { httpError } = require('../services/gts/sanitize');
 
-const { TASK_CATEGORIES } = Task;
-const normalizeCategory = (value) => (TASK_CATEGORIES.includes(value) ? value : 'general');
-
-// `?workspace=` narrows a list to one workspace; omitting it keeps the old
-// everything-at-once behavior.
-function workspaceQuery(req) {
-  return req.query.workspace ? workspaceFilter(req.query.workspace) : {};
+async function findTask(id) {
+  if (!mongoose.isValidObjectId(id)) throw httpError(404, 'Task not found');
+  const task = await Task.findById(id);
+  if (!task) throw httpError(404, 'Task not found');
+  return task;
 }
 
-// impact/effortMinutes are optional -- if either is omitted, the AI fills in
-// just what's missing (matching prior behavior when neither was supplied).
-// Supply both yourself for a fully manual task with no AI call at all.
-//
-// `recurrence` mirrors what the chat's recurring_task intent already does
-// (services/recurrenceService.js): passing { enabled: true, frequency, days }
-// creates a template (status forced to 'template', not ranked/scheduled
-// itself) and immediately generates today's instance if it already
-// qualifies, same as the chat flow.
-//
-// `workspace` falls back to the linked goal's workspace, then to personal.
-exports.createTask = async (req, res, next) => {
+// Every task, newest first, each with where it stands today (missed days,
+// done today, running seconds...). `?status=pending|done|skipped` narrows it.
+exports.listTasks = async (req, res, next) => {
   try {
-    const { title, goalId, deadline, impact, effortMinutes, energyRequired, status, recurrence, workspace, category } =
-      req.body;
+    const filter = Task.TASK_STATUSES.includes(req.query.status) ? { status: req.query.status } : {};
+    const now = new Date();
+    const tasks = await Task.find(filter).sort({ createdAt: -1 });
+    res.json(tasks.map((t) => describeTask(t, now)));
+  } catch (err) {
+    next(err);
+  }
+};
 
-    const goal = goalId ? await Goal.findById(goalId) : null;
+// Today's line (what the Today page shows one at a time) and its numbers.
+exports.getToday = async (req, res, next) => {
+  try {
+    res.json(await taskService.todaySummary());
+  } catch (err) {
+    next(err);
+  }
+};
 
-    let finalImpact = impact;
-    let finalEffortMinutes = effortMinutes;
-    let estimateSource = 'user';
-
-    if (finalImpact === undefined || finalEffortMinutes === undefined) {
-      const estimated = await estimateImpactAndEffort(title, goal);
-      if (finalImpact === undefined) finalImpact = estimated.impact;
-      if (finalEffortMinutes === undefined) finalEffortMinutes = estimated.effortMinutes;
-      estimateSource = 'ai';
-    }
-
-    const isRecurring = recurrence && recurrence.enabled;
-
-    const task = await Task.create({
-      title,
-      workspace: normalizeWorkspace(workspace || (goal && goal.workspace)),
-      category: normalizeCategory(category),
-      goalId: goalId || null,
-      deadline,
-      impact: finalImpact,
-      effortMinutes: finalEffortMinutes,
-      energyRequired: energyRequired || null,
-      estimateSource,
-      status: isRecurring ? 'template' : status || 'pending',
-      recurrence: isRecurring ? recurrence : undefined,
-    });
-
-    if (goal) {
-      goal.lastTouchedAt = new Date();
-      await goal.save();
-    }
-
-    if (isRecurring) {
-      await generateTodaysInstances();
-      await scheduleService.recalculateForToday();
-    }
-
-    res.status(201).json(task);
+// `?days=7`: the daily tasks on each day from today.
+exports.getAgenda = async (req, res, next) => {
+  try {
+    res.json(await taskService.agenda(req.query.days));
   } catch (err) {
     next(err);
   }
@@ -82,96 +44,27 @@ exports.createTask = async (req, res, next) => {
 
 exports.getOne = async (req, res, next) => {
   try {
-    const task = await Task.findById(req.params.id);
-    if (!task) return res.status(404).json({ error: 'Task not found' });
-    res.json(task);
+    res.json(describeTask(await findTask(req.params.id)));
   } catch (err) {
     next(err);
   }
 };
 
-exports.listAll = async (req, res, next) => {
+// { title, notes, kind: 'daily'|'weekly', repeat, days, date } -- see
+// models/Task.js for which repeat goes with which kind.
+exports.createTask = async (req, res, next) => {
   try {
-    const { status } = req.query;
-    const filter = { ...(status ? { status } : {}), ...workspaceQuery(req) };
-    const tasks = await Task.find(filter).sort({ createdAt: -1 });
-    res.json(tasks);
+    const task = await taskService.createTask(req.body || {});
+    res.status(201).json(describeTask(task));
   } catch (err) {
     next(err);
   }
 };
 
-exports.updateStatus = async (req, res, next) => {
-  try {
-    const { status } = req.body;
-    const task = await Task.findById(req.params.id);
-    if (!task) return res.status(404).json({ error: 'Task not found' });
-
-    if (status === 'deferred') task.rescheduleCount += 1;
-    task.status = status;
-    await task.save();
-    await taskLinks.onTaskStatusChanged(task); // e.g. a finished follow-up marks its lead contacted
-
-    if (status === 'done') {
-      await patternObserver.recordCompletion(task);
-      await scheduleService.recalculateForToday();
-    } else if (status === 'deferred') {
-      const goal = task.goalId ? await Goal.findById(task.goalId) : null;
-      await patternObserver.checkRescheduleThreshold(task, goal);
-      await scheduleService.recalculateForToday();
-    }
-
-    res.json(task);
-  } catch (err) {
-    next(err);
-  }
-};
-
-// General-purpose manual edit of any task field. Deliberately excludes
-// `status` -- that stays behind PATCH /:id/status so completion/reschedule
-// side effects (patternObserver, schedule recalculation) can't be bypassed
-// by editing status through here instead.
 exports.updateTask = async (req, res, next) => {
   try {
-    const {
-      title,
-      goalId,
-      impact,
-      effortMinutes,
-      energyRequired,
-      deadline,
-      fixedStart,
-      fixedEnd,
-      recurrence,
-      workspace,
-      category,
-    } = req.body;
-    const update = {};
-    if (title !== undefined) update.title = title;
-    if (workspace !== undefined) update.workspace = normalizeWorkspace(workspace);
-    if (category !== undefined) update.category = normalizeCategory(category);
-    if (goalId !== undefined) update.goalId = goalId || null;
-    if (impact !== undefined) update.impact = impact;
-    if (effortMinutes !== undefined) update.effortMinutes = effortMinutes;
-    if (energyRequired !== undefined) update.energyRequired = energyRequired;
-    if (deadline !== undefined) update.deadline = deadline ? new Date(deadline) : null;
-    if (fixedStart !== undefined) update.fixedStart = fixedStart ? new Date(fixedStart) : null;
-    if (fixedEnd !== undefined) update.fixedEnd = fixedEnd ? new Date(fixedEnd) : null;
-    if (recurrence !== undefined) update.recurrence = recurrence;
-
-    const task = await Task.findByIdAndUpdate(req.params.id, update, { new: true });
-    if (!task) return res.status(404).json({ error: 'Task not found' });
-
-    if (task.goalId) {
-      await Goal.findByIdAndUpdate(task.goalId, { lastTouchedAt: new Date() });
-    }
-    if (recurrence !== undefined && recurrence.enabled) {
-      await generateTodaysInstances();
-    }
-    if (task.leadId && deadline !== undefined) await taskLinks.syncLeadFollowUp(task.leadId);
-    await scheduleService.recalculateForToday();
-
-    res.json(task);
+    const task = await taskService.updateTask(await findTask(req.params.id), req.body || {});
+    res.json(describeTask(task));
   } catch (err) {
     next(err);
   }
@@ -179,58 +72,56 @@ exports.updateTask = async (req, res, next) => {
 
 exports.deleteTask = async (req, res, next) => {
   try {
-    const task = await Task.findByIdAndDelete(req.params.id);
-    if (!task) return res.status(404).json({ error: 'Task not found' });
-    await taskLinks.onTasksRemoved([task]);
-    await scheduleService.recalculateForToday();
+    await taskService.deleteTask(await findTask(req.params.id));
     res.json({ status: 'deleted' });
   } catch (err) {
     next(err);
   }
 };
 
-exports.listPending = async (req, res, next) => {
+// Starting one task's timer stops any other running one (`stopped` lists them).
+exports.startTimer = async (req, res, next) => {
   try {
-    const tasks = await Task.find({ status: 'pending', ...workspaceQuery(req) });
-    res.json(tasks);
+    const { task, stopped } = await taskService.startTimer(await findTask(req.params.id));
+    res.json({ task: describeTask(task), stopped: stopped.map((t) => ({ _id: t._id, title: t.title })) });
   } catch (err) {
     next(err);
   }
 };
 
-exports.getTop = async (req, res, next) => {
+exports.stopTimer = async (req, res, next) => {
   try {
-    const today = todayDateString();
-    const [tasks, goals, capacity] = await Promise.all([
-      Task.find({ status: 'pending', ...workspaceQuery(req) }),
-      Goal.find({ status: 'active' }),
-      Capacity.findOne({ date: today }),
-    ]);
-
-    const goalsById = new Map(goals.map((g) => [String(g._id), g]));
-    const capacityHours = capacity ? capacity.hours : null;
-    const top = getTopTask(tasks, goalsById, capacityHours);
-
-    res.json({ topTask: top, capacityHours });
+    const { task, log } = await taskService.stopTimer(await findTask(req.params.id));
+    res.json({ task: describeTask(task), log });
   } catch (err) {
     next(err);
   }
 };
 
-exports.listRanked = async (req, res, next) => {
+exports.completeTask = async (req, res, next) => {
   try {
-    const today = todayDateString();
-    const [tasks, goals, capacity] = await Promise.all([
-      Task.find({ status: 'pending', ...workspaceQuery(req) }),
-      Goal.find({ status: 'active' }),
-      Capacity.findOne({ date: today }),
-    ]);
+    const { task, log } = await taskService.completeTask(await findTask(req.params.id));
+    res.json({ task: describeTask(task), log });
+  } catch (err) {
+    next(err);
+  }
+};
 
-    const goalsById = new Map(goals.map((g) => [String(g._id), g]));
-    const capacityHours = capacity ? capacity.hours : null;
-    const ranked = rankTasks(tasks, goalsById, capacityHours);
+exports.reopenTask = async (req, res, next) => {
+  try {
+    const { task } = await taskService.reopenTask(await findTask(req.params.id));
+    res.json({ task: describeTask(task) });
+  } catch (err) {
+    next(err);
+  }
+};
 
-    res.json(ranked.map((r) => ({ task: r.task, score: r.score })));
+// { until: 'later' | 'tomorrow' | 'YYYY-MM-DD' }, default 'later'.
+exports.postponeTask = async (req, res, next) => {
+  try {
+    const until = (req.body && req.body.until) || 'later';
+    const { task, log, day } = await taskService.postponeTask(await findTask(req.params.id), until);
+    res.json({ task: describeTask(task), log, day });
   } catch (err) {
     next(err);
   }

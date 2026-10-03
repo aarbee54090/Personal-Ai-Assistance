@@ -12,7 +12,6 @@ const contentItemSchema = new mongoose.Schema(
     objective: { type: String, default: '' },
     platform: { type: String, enum: CONTENT_PLATFORMS, default: 'instagram' },
     format: { type: String, enum: CONTENT_FORMATS, default: 'post' },
-    productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
     hook: { type: String, default: '' },
     concept: { type: String, default: '' }, // the creative brief
     scenes: { type: [{ time: String, description: String }], default: [] },
