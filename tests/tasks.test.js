@@ -73,7 +73,7 @@ test('editing keeps the schedule unless kind/repeat changes; weekdays are kept i
 
 // ---------- timer ----------
 
-test('one timer at a time: starting another stops and records the first', async () => {
+test('one timer at a time: starting another pauses and records the first', async () => {
   const a = await create({ title: 'A', kind: 'daily', repeat: 'everyday' });
   const b = await create({ title: 'B', kind: 'weekly', repeat: 'once' });
 
@@ -85,24 +85,26 @@ test('one timer at a time: starting another stops and records the first', async 
 
   const logs = await TimeLog.find({ taskId: a._id });
   assert.equal(logs.length, 1);
-  assert.equal(logs[0].outcome, 'stopped');
+  assert.equal(logs[0].outcome, 'paused');
   assert.ok(logs[0].seconds >= 599 && logs[0].seconds <= 601, `${logs[0].seconds}s`);
   assert.equal((await Task.findById(a._id)).totalSeconds, logs[0].seconds);
 
   const summary = await todayLine();
   assert.equal(summary.running.title, 'B');
   assert.equal(summary.queue[0].title, 'B'); // the running task leads the line, even a weekly one
+  assert.equal(summary.queue[1].title, 'A'); // ...and the one it paused is next, ready to resume
+  assert.equal(summary.queue[1].paused, true);
 });
 
-test('stop records the session; stopping again records nothing', async () => {
+test('pause records the stretch; pausing again records nothing', async () => {
   const task = await create({ title: 'Read', kind: 'daily', repeat: 'everyday' });
   await h.api('POST', `/tasks/${task._id}/start`);
   await Task.updateOne({ _id: task._id }, { timerStartedAt: minutesAgo(25) });
 
-  const first = await h.api('POST', `/tasks/${task._id}/stop`);
-  assert.equal(first.body.log.outcome, 'stopped');
+  const first = await h.api('POST', `/tasks/${task._id}/pause`);
+  assert.equal(first.body.log.outcome, 'paused');
   assert.equal(first.body.task.timerStartedAt, null);
-  const second = await h.api('POST', `/tasks/${task._id}/stop`);
+  const second = await h.api('POST', `/tasks/${task._id}/stop`); // the old name still pauses
   assert.equal(second.body.log, null);
   assert.equal(await TimeLog.countDocuments(), 1);
   assert.ok((await todayLine()).stats.trackedSecondsToday >= 25 * 60 - 1);
@@ -122,15 +124,15 @@ test('starting two tasks at the same moment leaves exactly one timer running', a
   }
 });
 
-test('double-clicking start, stop or complete records each session once', async () => {
+test('double-clicking start, pause or complete records each session once', async () => {
   const task = await create({ title: 'Focus', kind: 'daily', repeat: 'everyday' });
   const twice = (action) => Promise.all([1, 2, 3].map(() => h.api('POST', `/tasks/${task._id}/${action}`)));
 
   await twice('start');
   assert.equal(await Task.countDocuments({ timerStartedAt: { $ne: null } }), 1);
   await Task.updateOne({ _id: task._id }, { timerStartedAt: minutesAgo(20) });
-  await twice('stop');
-  const stops = await TimeLog.find({ outcome: 'stopped' });
+  await twice('pause');
+  const stops = await TimeLog.find({ outcome: 'paused' });
   assert.equal(stops.length, 1);
   assert.ok(stops[0].seconds >= 20 * 60 - 1, `${stops[0].seconds}s`);
   const stopped = await Task.findById(task._id);
@@ -153,12 +155,12 @@ test('double-clicking start, stop or complete records each session once', async 
   assert.equal((await Task.findById(call._id)).status, 'done');
 });
 
-test('stopping and postponing at the same time logs the session once', async () => {
+test('pausing and postponing at the same time logs the session once', async () => {
   const task = await create({ title: 'Draft', kind: 'daily', repeat: 'everyday' });
   await h.api('POST', `/tasks/${task._id}/start`);
   await Task.updateOne({ _id: task._id }, { timerStartedAt: minutesAgo(12) });
   await Promise.all([
-    h.api('POST', `/tasks/${task._id}/stop`),
+    h.api('POST', `/tasks/${task._id}/pause`),
     h.api('POST', `/tasks/${task._id}/postpone`, { until: 'later' }),
   ]);
   const logs = await TimeLog.find({ taskId: task._id });
@@ -166,6 +168,76 @@ test('stopping and postponing at the same time logs the session once', async () 
   const fresh = await Task.findById(task._id);
   assert.equal(fresh.timerStartedAt, null);
   assert.equal(fresh.totalSeconds, logs[0].seconds);
+});
+
+// ---------- pause / resume ----------
+
+test('pause stops the clock at that moment; start resumes from it; completing ends the session', async () => {
+  await create({ title: 'Earlier', kind: 'daily', repeat: 'everyday' });
+  const task = await create({ title: 'Report', kind: 'daily', repeat: 'everyday' });
+  await h.api('POST', `/tasks/${task._id}/start`);
+  await Task.updateOne({ _id: task._id }, { timerStartedAt: minutesAgo(10) });
+
+  const paused = (await h.api('POST', `/tasks/${task._id}/pause`)).body.task;
+  assert.equal(paused.timerStartedAt, null);
+  assert.equal(paused.paused, true);
+  assert.ok(paused.sessionSeconds >= 599 && paused.sessionSeconds <= 601, `${paused.sessionSeconds}s`);
+
+  // Paused, it stays at the front of the line (ahead of a task queued
+  // earlier) and in the top bar, with its clock where it stopped.
+  let line = await todayLine();
+  assert.equal(line.running, null);
+  assert.equal(line.paused.title, 'Report');
+  assert.equal(line.paused.sessionSeconds, paused.sessionSeconds);
+  assert.deepEqual(line.queue.map((t) => t.title), ['Report', 'Earlier']);
+
+  const resumed = await h.api('POST', `/tasks/${task._id}/start`);
+  assert.equal(resumed.body.resumed, true);
+  assert.equal(resumed.body.task.paused, false);
+  assert.equal(resumed.body.task.sessionSeconds, paused.sessionSeconds); // counts up from here
+  await Task.updateOne({ _id: task._id }, { timerStartedAt: minutesAgo(5) });
+  const again = (await h.api('POST', `/tasks/${task._id}/pause`)).body.task;
+  assert.ok(again.sessionSeconds >= 899 && again.sessionSeconds <= 901, `${again.sessionSeconds}s`);
+  assert.equal(await TimeLog.countDocuments({ taskId: task._id, outcome: 'paused' }), 2);
+  assert.equal((await Task.findById(task._id)).totalSeconds, again.sessionSeconds);
+
+  // Completing a paused task ends its session; tomorrow it starts at zero.
+  const done = (await h.api('POST', `/tasks/${task._id}/complete`)).body.task;
+  assert.equal(done.paused, false);
+  assert.equal(done.sessionSeconds, 0);
+  line = await todayLine();
+  assert.equal(line.paused, null);
+});
+
+test('a pause from an earlier day has lapsed: Start begins a fresh session', async () => {
+  const task = await create({ title: 'Study', kind: 'daily', repeat: 'everyday' });
+  await Task.updateOne({ _id: task._id }, { timerPausedAt: new Date(Date.now() - 36 * 60 * 60 * 1000), sessionSeconds: 1200 });
+  const before = (await h.api('GET', `/tasks/${task._id}`)).body;
+  assert.equal(before.paused, false);
+  assert.equal(before.sessionSeconds, 0);
+  assert.equal((await todayLine()).paused, null);
+
+  const started = await h.api('POST', `/tasks/${task._id}/start`);
+  assert.equal(started.body.resumed, false);
+  assert.equal(started.body.task.sessionSeconds, 0);
+});
+
+test('postponing or skipping a paused task ends its session', async () => {
+  const later = await create({ title: 'Later', kind: 'daily', repeat: 'everyday' });
+  await h.api('POST', `/tasks/${later._id}/start`);
+  await h.api('POST', `/tasks/${later._id}/pause`);
+  const moved = (await h.api('POST', `/tasks/${later._id}/postpone`, { until: 'later' })).body.task;
+  assert.equal(moved.paused, false);
+  assert.equal(moved.sessionSeconds, 0);
+
+  const call = await create({ title: 'Call', kind: 'weekly', repeat: 'once' });
+  await h.api('POST', `/tasks/${call._id}/start`);
+  await h.chat('pause call', { intent: 'status_update', taskTitle: 'Call', taskStatus: 'stopped' });
+  await h.chat('skip call', { intent: 'status_update', taskTitle: 'Call', taskStatus: 'skipped' });
+  const skipped = await Task.findById(call._id);
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(skipped.timerPausedAt, null);
+  assert.equal(skipped.sessionSeconds, 0);
 });
 
 test("Today's summary also lists what's postponed and what's done today", async () => {
@@ -404,6 +476,51 @@ test('chat: "starting X" starts its timer, "done with X" completes it', async ()
   const gym = await Task.findOne({ title: 'Gym' });
   assert.deepEqual(gym.doneDates, [today()]);
   assert.equal(gym.timerStartedAt, null);
+});
+
+test('chat: "pause X" pauses at the exact clock, "resume X" carries on', async () => {
+  const gym = await create({ title: 'Gym', kind: 'daily', repeat: 'everyday' });
+  await h.api('POST', `/tasks/${gym._id}/start`);
+  await Task.updateOne({ _id: gym._id }, { timerStartedAt: minutesAgo(3) });
+
+  let res = await h.chat('pause gym', { intent: 'status_update', taskTitle: 'Gym', taskStatus: 'stopped' });
+  assert.match(res.body.reply, /Paused "Gym" at 03:0\d/);
+  res = await h.chat('resume gym', { intent: 'status_update', taskTitle: 'Gym', taskStatus: 'in_progress' });
+  assert.match(res.body.reply, /Resumed the timer on "Gym"/);
+  const fresh = await Task.findById(gym._id);
+  assert.ok(fresh.timerStartedAt);
+  assert.ok(fresh.sessionSeconds >= 179);
+});
+
+// ---------- notes in chat ----------
+
+const LONG_NOTE =
+  'Hello I am Ramesh Beast, I am around 23 years old. I am doing an online business selling custom jerseys. ' +
+  'My skills are money stack, full stack developer, and I am getting into and interested in AI agents. ' +
+  'I want to grow GTS into the go-to kit maker for every academy in the valley, and this sentence is the very end.';
+
+test('chat: reading a note gives back all of it, word for word', async () => {
+  await h.api('POST', '/notes', { title: 'Introduction', content: LONG_NOTE });
+  const res = await h.chat('read my introduction note', { intent: 'note', noteAction: 'read', noteTitle: 'Introduction' });
+  assert.equal(res.status, 200);
+  assert.ok(res.body.reply.includes(LONG_NOTE), res.body.reply);
+
+  // A title that's close but not exact still finds the one matching note.
+  const loose = await h.chat('read it', { intent: 'note', noteAction: 'read', noteTitle: 'introduction note' });
+  assert.ok(loose.body.reply.includes('this sentence is the very end'), loose.body.reply);
+  const none = await h.chat('read my diary', { intent: 'note', noteAction: 'read', noteTitle: 'Diary' });
+  assert.match(none.body.reply, /Which note/);
+});
+
+test('chat: the AI sees whole notes, the one the message is about first', async () => {
+  for (let i = 0; i < 12; i += 1) await h.api('POST', '/notes', { title: `Filler ${i}`, content: 'x'.repeat(900) });
+  await h.api('POST', '/notes', { title: 'Introduction', content: LONG_NOTE });
+  await h.chat('what does my introduction say about AI?', { intent: 'question', reply: 'AI agents.' });
+  const prompt = h.aiCalls[h.aiCalls.length - 1].payload.messages[1].content;
+  const notes = prompt.slice(prompt.indexOf('Notes ('));
+  assert.ok(notes.includes(LONG_NOTE), 'the whole note is in the prompt');
+  assert.ok(notes.indexOf('"Introduction"') < notes.indexOf('"Filler'), 'and it comes first');
+  assert.match(notes, /preview only/); // the budget still cuts the rest short, and says so
 });
 
 test('chat: new tasks become daily (with a day) or weekly (free time); "once a week" repeats weekly', async () => {

@@ -102,10 +102,24 @@ function isPostponed(task, now) {
   return !!task.postponedUntil && new Date(task.postponedUntil) > now;
 }
 
-// The running task first, then daily tasks (they can't wait), then weekly
-// ones (free time); within each, in line order.
-function compareQueue(a, b) {
-  if (!!a.timerStartedAt !== !!b.timerStartedAt) return a.timerStartedAt ? -1 : 1;
+// Paused today, so Start resumes its session where it left off. A pause
+// from an earlier day has lapsed: that task starts fresh.
+function isPaused(task, now = new Date()) {
+  return (
+    !task.timerStartedAt &&
+    task.status === 'pending' &&
+    !!task.timerPausedAt &&
+    localDateString(task.timerPausedAt) === todayDateString(now)
+  );
+}
+
+// The running task first, then paused ones (latest pause first) so Resume
+// stays at hand, then daily tasks (they can't wait), then weekly ones (free
+// time); within each, in line order.
+function compareQueue(a, b, now = new Date()) {
+  const rank = (t) => (t.timerStartedAt ? 0 : isPaused(t, now) ? 1 : 2);
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  if (rank(a) === 1) return new Date(b.timerPausedAt) - new Date(a.timerPausedAt);
   if (a.kind !== b.kind) return a.kind === 'daily' ? -1 : 1;
   return new Date(a.queuedAt || a.createdAt) - new Date(b.queuedAt || b.createdAt);
 }
@@ -114,12 +128,18 @@ function compareQueue(a, b) {
 function todayQueue(tasks, now = new Date()) {
   const today = todayDateString(now);
   return tasks
-    .filter((t) => t.timerStartedAt || (isDueOn(t, today) && !isPostponed(t, now)))
-    .sort(compareQueue);
+    .filter((t) => t.timerStartedAt || isPaused(t, now) || (isDueOn(t, today) && !isPostponed(t, now)))
+    .sort((a, b) => compareQueue(a, b, now));
 }
 
 function runningSeconds(task, now = new Date()) {
   return task.timerStartedAt ? Math.max(0, Math.floor((now - new Date(task.timerStartedAt)) / 1000)) : 0;
+}
+
+// The session clock before its running stretch: what a paused task shows,
+// and what a running one counts up from.
+function sessionSecondsOf(task, now = new Date()) {
+  return task.timerStartedAt || isPaused(task, now) ? task.sessionSeconds || 0 : 0;
 }
 
 // A task as the API returns it: the stored fields plus where it stands today.
@@ -134,7 +154,9 @@ function describeTask(task, now = new Date()) {
     doneThisWeek: doneThisWeek(task, today),
     dueToday: isDueOn(task, today),
     postponed: isPostponed(task, now),
+    paused: isPaused(task, now),
     runningSeconds: runningSeconds(task, now),
+    sessionSeconds: sessionSecondsOf(task, now),
   };
 }
 
@@ -151,9 +173,11 @@ module.exports = {
   doneThisWeek,
   isDueOn,
   isPostponed,
+  isPaused,
   compareQueue,
   todayQueue,
   runningSeconds,
+  sessionSecondsOf,
   describeTask,
   MAX_SCAN_DAYS,
 };

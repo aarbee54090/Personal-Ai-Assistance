@@ -2,9 +2,12 @@
 // completing, reopening, postponing, skipping, deleting -- in one place,
 // shared by the REST endpoints and chat so both behave the same.
 //
-// The timer: one task at a time. Starting a task stops whichever other one
-// is running. Every stop -- by hand, by completing, or by postponing -- writes
-// a TimeLog (the record) and adds its seconds to the task's total.
+// The timer: one task at a time. Starting a task pauses whichever other one
+// is running. It pauses and resumes rather than stops: a paused task keeps
+// its session clock, and Start carries on from there. Completing, postponing
+// or skipping ends the session. Every time the timer stops -- a pause, a
+// completion, a postpone -- writes a TimeLog (the record) and adds its
+// seconds to the task's total.
 
 const Task = require('../../models/Task');
 const TimeLog = require('../../models/TimeLog');
@@ -109,26 +112,38 @@ async function writeLog(task, { startedAt, endedAt, outcome }) {
   });
 }
 
-// Stops a running timer: logs the session and adds it to the task's total,
-// both already stored when this returns. Returns the log, or null when
-// nothing was running -- including when another request stopped this
-// session first (the task is then brought up to date instead).
+const TIMER_FIELDS = 'timerStartedAt totalSeconds timerPausedAt sessionSeconds';
+
+// Stops a running timer: logs the stretch and adds it to the task's total,
+// both already stored when this returns. 'paused' keeps the session going
+// (its clock is kept for Resume); any other outcome ends it. Returns the
+// log, or null when nothing was running -- including when another request
+// stopped this stretch first (the task is then brought up to date instead).
 async function stopTimerOn(task, outcome, now) {
   if (!task.timerStartedAt) return null;
   const startedAt = new Date(task.timerStartedAt);
   const endedAt = now < startedAt ? startedAt : now; // never a negative session
   const seconds = Math.floor((endedAt - startedAt) / 1000);
-  const claimed = await Task.findOneAndUpdate(
-    { _id: task._id, timerStartedAt: startedAt },
-    { $set: { timerStartedAt: null }, $inc: { totalSeconds: seconds } },
-    { new: true, projection: { timerStartedAt: 1, totalSeconds: 1 } }
-  );
-  const current = claimed || (await Task.findById(task._id, 'timerStartedAt totalSeconds'));
+  const update =
+    outcome === 'paused'
+      ? { $set: { timerStartedAt: null, timerPausedAt: endedAt }, $inc: { totalSeconds: seconds, sessionSeconds: seconds } }
+      : { $set: { timerStartedAt: null, timerPausedAt: null, sessionSeconds: 0 }, $inc: { totalSeconds: seconds } };
+  const claimed = await Task.findOneAndUpdate({ _id: task._id, timerStartedAt: startedAt }, update, {
+    new: true,
+    projection: TIMER_FIELDS,
+  });
+  const current = claimed || (await Task.findById(task._id, TIMER_FIELDS));
   if (current) {
-    task.timerStartedAt = current.timerStartedAt;
-    task.totalSeconds = current.totalSeconds;
+    for (const field of TIMER_FIELDS.split(' ')) task[field] = current[field];
   }
   return claimed ? writeLog(task, { startedAt, endedAt, outcome }) : null;
+}
+
+// Ends a paused session (completing, postponing or skipping a paused task):
+// the next Start begins from zero. Saved with the caller's own save().
+function endSession(task) {
+  task.timerPausedAt = null;
+  task.sessionSeconds = 0;
 }
 
 // Of two timers started at once, the later start is the one that keeps going.
@@ -137,13 +152,16 @@ function startedLater(a, b) {
   return diff ? diff > 0 : String(a._id) > String(b._id);
 }
 
+// Starts the timer, or resumes it when the task was paused today. `stopped`
+// lists another task that was running -- it's paused, not ended.
 async function startTimer(task, now = new Date()) {
   if (task.status !== 'pending') throw httpError(400, 'This task is finished — reopen it to work on it again.');
-  if (task.timerStartedAt) return { task, stopped: [] };
+  if (task.timerStartedAt) return { task, stopped: [], resumed: false };
+  const resumed = schedule.isPaused(task, now);
   // Working on it now also brings a postponed task back.
   const started = await Task.findOneAndUpdate(
     { _id: task._id, status: 'pending', timerStartedAt: null },
-    { $set: { timerStartedAt: now, postponedUntil: null } },
+    { $set: { timerStartedAt: now, postponedUntil: null, timerPausedAt: null, ...(resumed ? {} : { sessionSeconds: 0 }) } },
     { new: true }
   );
   if (!started) {
@@ -151,7 +169,7 @@ async function startTimer(task, now = new Date()) {
     const current = await Task.findById(task._id);
     if (!current) throw httpError(404, 'Task not found');
     if (current.status !== 'pending') throw httpError(400, 'This task is finished — reopen it to work on it again.');
-    return { task: current, stopped: [] };
+    return { task: current, stopped: [], resumed: false };
   }
 
   // One timer at a time. Each start keeps only the newest running timer it
@@ -161,13 +179,15 @@ async function startTimer(task, now = new Date()) {
   const stopped = [];
   for (const other of running) {
     if (other._id.equals(newest._id)) continue;
-    if ((await stopTimerOn(other, 'stopped', now)) && !other._id.equals(task._id)) stopped.push(other);
+    if ((await stopTimerOn(other, 'paused', now)) && !other._id.equals(task._id)) stopped.push(other);
   }
-  return { task: (await Task.findById(task._id)) || started, stopped };
+  return { task: (await Task.findById(task._id)) || started, stopped, resumed };
 }
 
-async function stopTimer(task, now = new Date()) {
-  const log = await stopTimerOn(task, 'stopped', now);
+// Pauses at this exact moment: the stretch so far is recorded, and the
+// session clock stays where it is until Start resumes it.
+async function pauseTimer(task, now = new Date()) {
+  const log = await stopTimerOn(task, 'paused', now);
   return { task, log };
 }
 
@@ -202,6 +222,7 @@ async function completeTask(task, now = new Date()) {
   } else {
     task.status = 'done';
   }
+  endSession(task);
   task.completedAt = now;
   task.postponedUntil = null;
   task.skipReason = null;
@@ -253,6 +274,7 @@ async function postponeTask(task, until = 'later', now = new Date()) {
   }
 
   const log = await stopTimerOn(task, 'postponed', now);
+  endSession(task);
   task.queuedAt = now;
   if (!day) {
     task.postponedUntil = null;
@@ -272,6 +294,7 @@ async function postponeTask(task, until = 'later', now = new Date()) {
 async function skipTask(task, now = new Date()) {
   if (schedule.isRepeating(task)) return postponeTask(task, 'tomorrow', now);
   const log = await stopTimerOn(task, 'stopped', now);
+  endSession(task);
   task.status = 'skipped';
   task.postponedUntil = null;
   await task.save();
@@ -312,6 +335,11 @@ async function todaySummary(now = new Date()) {
 
   const queue = schedule.todayQueue(open, now);
   const running = open.find((t) => t.timerStartedAt) || null;
+  // The latest pause today: what the top bar shows when nothing is running.
+  const paused =
+    open
+      .filter((t) => schedule.isPaused(t, now))
+      .sort((a, b) => new Date(b.timerPausedAt) - new Date(a.timerPausedAt))[0] || null;
   const due = open.filter((t) => schedule.isDueOn(t, today));
   const dailyDue = due.filter((t) => t.kind === 'daily');
   const weeklyDue = due.filter((t) => t.kind === 'weekly');
@@ -335,6 +363,7 @@ async function todaySummary(now = new Date()) {
     serverTime: now,
     queue: queue.map(describe),
     running: running ? describe(running) : null,
+    paused: paused ? describe(paused) : null,
     postponed: postponed.map(describe),
     done: done.map(describe),
     stats: {
@@ -381,7 +410,7 @@ module.exports = {
   createTask,
   updateTask,
   startTimer,
-  stopTimer,
+  pauseTimer,
   completeTask,
   reopenTask,
   postponeTask,

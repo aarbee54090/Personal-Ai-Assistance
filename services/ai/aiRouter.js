@@ -47,9 +47,12 @@ async function tryModelsOnKey(provider, type, keyInfo, models, payload) {
   let lastErr = null;
 
   for (const model of models) {
+    const started = Date.now();
     try {
       keyManager.recordRequest(provider, type, keyInfo.index);
-      const raw = await callProvider(provider, type, keyInfo.key, model, payload);
+      const raw = await callProvider(provider, type, keyInfo.key, model, payload, (headers) =>
+        keyManager.recordLimits(provider, type, keyInfo.index, headers)
+      );
 
       const { text, isEmpty } = stripThinkTags(raw);
       if (isEmpty) {
@@ -61,9 +64,11 @@ async function tryModelsOnKey(provider, type, keyInfo, models, payload) {
       }
 
       keyManager.markHealthy(provider, type, keyInfo.index);
+      keyManager.recordModelResult(provider, type, model, { ok: true, ms: Date.now() - started });
       return { text, model };
     } catch (err) {
       const kind = classifyError(err);
+      keyManager.recordModelResult(provider, type, model, { ok: false, err, ms: Date.now() - started });
 
       if (kind === 'bad_request') {
         throw Object.assign(err, { kind: 'bad_request' });
@@ -105,6 +110,7 @@ async function tryProvider(provider, type, payload) {
       if (err.kind === 'bad_request') {
         // No point retrying this provider at all -- skip it entirely.
         console.error(`[aiRouter] ${provider}: bad request / content policy —`, err.message);
+        keyManager.recordKeyError(provider, type, keyInfo.index, err);
         throw new ProviderExhaustedError(`${provider}: bad request / content policy, skipping`);
       }
 
@@ -114,9 +120,9 @@ async function tryProvider(provider, type, payload) {
           err.message
         );
         if (err.status === 429) {
-          keyManager.markCooldown(provider, type, keyInfo.index);
+          keyManager.markCooldown(provider, type, keyInfo.index, err);
         } else {
-          keyManager.markInvalid(provider, type, keyInfo.index);
+          keyManager.markInvalid(provider, type, keyInfo.index, err);
         }
         continue; // loop grabs the next-healthiest key, if any
       }
@@ -142,6 +148,7 @@ async function route(type, payload) {
     attemptedProviders.push(provider);
     try {
       const result = await tryProvider(provider, type, payload);
+      keyManager.recordAnswer(type, provider, result.model);
       return { provider, model: result.model, text: result.text };
     } catch (err) {
       if (err instanceof ProviderExhaustedError) continue; // next provider in priority order
@@ -154,4 +161,4 @@ async function route(type, payload) {
   );
 }
 
-module.exports = { route, ProviderExhaustedError, AllProvidersExhaustedError };
+module.exports = { route, classifyError, ProviderExhaustedError, AllProvidersExhaustedError };

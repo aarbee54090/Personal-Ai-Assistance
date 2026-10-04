@@ -15,6 +15,7 @@ const newsRoutes = require('./routes/newsRoutes');
 const leadRoutes = require('./routes/leadRoutes');
 const contentRoutes = require('./routes/contentRoutes');
 const businessRoutes = require('./routes/businessRoutes');
+const aiRoutes = require('./routes/aiRoutes');
 const authRoutes = require('./routes/authRoutes');
 const errorHandler = require('./middleware/errorHandler');
 const { requireAuth } = require('./middleware/auth');
@@ -52,6 +53,7 @@ app.use('/api/news', newsRoutes);
 app.use('/api/leads', leadRoutes);
 app.use('/api/content', contentRoutes);
 app.use('/api/business', businessRoutes);
+app.use('/api/ai', aiRoutes);
 
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
 

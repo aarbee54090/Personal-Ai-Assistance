@@ -45,10 +45,17 @@ const taskSchema = new mongoose.Schema(
     // Place in Today's line, oldest first; "postpone to later today" moves it
     // to the back by setting it to now.
     queuedAt: { type: Date, default: Date.now },
-    // Set while the timer runs. Stopping it (by hand, or by completing or
+    // Set while the timer runs. Stopping it (pausing, completing,
     // postponing) writes a TimeLog and adds to totalSeconds.
     timerStartedAt: { type: Date, default: null },
     totalSeconds: { type: Number, default: 0 },
+    // A session runs from Start until the task is completed, postponed or
+    // skipped, and can be paused and resumed in between. `sessionSeconds` is
+    // what it had before the running stretch -- where the clock resumes
+    // from. Set while paused: `timerPausedAt`. A pause only lasts the day
+    // it was made; the next day starts a fresh session.
+    timerPausedAt: { type: Date, default: null },
+    sessionSeconds: { type: Number, default: 0 },
     // Set when the task was created from a lead or a content item, so
     // finishing it can update that record (services/gts/taskLinks.js).
     leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead', default: null },

@@ -6,6 +6,9 @@
 // payload shape expected by callers:
 //   text:   { messages: [{ role, content }, ...] }
 //   vision: { messages: [...], imageUrl: 'https://...' or a data URI }
+//
+// onHeaders (optional) gets every response's headers, failed ones too --
+// that's where providers say how much of their rate limit is left.
 
 const { providers } = require('./providerConfig');
 
@@ -15,7 +18,7 @@ function httpError(message, status) {
   return err;
 }
 
-async function callOpenAIStyle(provider, key, model, payload) {
+async function callOpenAIStyle(provider, key, model, payload, onHeaders) {
   const config = providers[provider];
   const res = await fetch(`${config.baseURL}/chat/completions`, {
     method: 'POST',
@@ -28,6 +31,7 @@ async function callOpenAIStyle(provider, key, model, payload) {
       messages: payload.messages,
     }),
   });
+  if (onHeaders) onHeaders(res.headers);
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -44,7 +48,7 @@ async function callOpenAIStyle(provider, key, model, payload) {
   return text;
 }
 
-async function callOpenAIStyleVision(provider, key, model, payload) {
+async function callOpenAIStyleVision(provider, key, model, payload, onHeaders) {
   const config = providers[provider];
   const messages = payload.messages.map((m, i) => {
     if (i !== payload.messages.length - 1) return m;
@@ -66,6 +70,7 @@ async function callOpenAIStyleVision(provider, key, model, payload) {
     },
     body: JSON.stringify({ model, messages }),
   });
+  if (onHeaders) onHeaders(res.headers);
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -78,7 +83,7 @@ async function callOpenAIStyleVision(provider, key, model, payload) {
   return text;
 }
 
-async function callCloudflareWorkersAI(type, key, model, payload) {
+async function callCloudflareWorkersAI(type, key, model, payload, onHeaders) {
   const config = providers.cloudflare;
   const url = `${config.baseURL}/${model}`;
 
@@ -98,6 +103,7 @@ async function callCloudflareWorkersAI(type, key, model, payload) {
     },
     body: JSON.stringify(body),
   });
+  if (onHeaders) onHeaders(res.headers);
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
@@ -111,18 +117,18 @@ async function callCloudflareWorkersAI(type, key, model, payload) {
 }
 
 // Single dispatch point used by aiRouter.js.
-async function callProvider(provider, type, key, model, payload) {
+async function callProvider(provider, type, key, model, payload, onHeaders) {
   const config = providers[provider];
 
   if (config.apiStyle === 'cloudflare-workers-ai') {
-    return callCloudflareWorkersAI(type, key, model, payload);
+    return callCloudflareWorkersAI(type, key, model, payload, onHeaders);
   }
 
   // openai-chat style (groq, openrouter, nvidia, tokenrouter)
   if (type === 'vision') {
-    return callOpenAIStyleVision(provider, key, model, payload);
+    return callOpenAIStyleVision(provider, key, model, payload, onHeaders);
   }
-  return callOpenAIStyle(provider, key, model, payload);
+  return callOpenAIStyle(provider, key, model, payload, onHeaders);
 }
 
 module.exports = callProvider;

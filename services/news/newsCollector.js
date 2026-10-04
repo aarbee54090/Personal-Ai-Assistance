@@ -10,7 +10,7 @@ const MAX_ITEMS_PER_SOURCE = 40;
 
 const parser = new Parser({
   timeout: FETCH_TIMEOUT_MS,
-  headers: { 'User-Agent': 'Mozilla/5.0 (VarshaAI personal news reader)' },
+  headers: { 'User-Agent': 'Mozilla/5.0 (SairaaAI personal news reader)' },
   customFields: {
     item: [
       ['media:content', 'mediaContent', { keepArray: true }],

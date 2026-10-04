@@ -135,7 +135,7 @@ async function fetchPage(rawUrl) {
       const res = await fetch(url, {
         redirect: 'manual',
         signal: controller.signal,
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VarshaAssistant/1.0)', Accept: 'text/html,text/plain' },
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SairaaAssistant/1.0)', Accept: 'text/html,text/plain' },
       });
       const location = res.headers.get('location');
       if (res.status >= 300 && res.status < 400 && location) {

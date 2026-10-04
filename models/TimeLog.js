@@ -1,12 +1,13 @@
 const mongoose = require('mongoose');
 
-// One timer session on a task, written when the timer stops -- by hand
-// ('stopped'), or because the task was completed ('completed') or postponed
-// ('postponed'). Completing a task with no timer running also writes a
-// 'completed' entry with 0 seconds, so the record shows every completion.
-// The title and kind are copied in, so the record survives the task being
-// renamed or deleted.
-const OUTCOMES = ['stopped', 'completed', 'postponed'];
+// One stretch of timer on a task, written when the timer stops -- paused by
+// hand or by starting another task ('paused'), or because the task was
+// completed ('completed'), postponed ('postponed'), or skipped or deleted
+// ('stopped'; also what older records called a pause). Completing a task
+// with no timer running also writes a 'completed' entry with 0 seconds, so
+// the record shows every completion. The title and kind are copied in, so
+// the record survives the task being renamed or deleted.
+const OUTCOMES = ['stopped', 'paused', 'completed', 'postponed'];
 
 const timeLogSchema = new mongoose.Schema(
   {

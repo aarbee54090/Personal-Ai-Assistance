@@ -17,7 +17,7 @@ async function fetchOgImage(articleUrl) {
   try {
     const res = await fetch(articleUrl, {
       signal: ctrl.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (VarshaAI personal news reader)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (SairaaAI personal news reader)' },
     });
     if (!res.ok) return null;
     const html = (await res.text()).slice(0, MAX_HTML_BYTES);

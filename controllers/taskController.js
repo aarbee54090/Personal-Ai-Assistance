@@ -79,19 +79,21 @@ exports.deleteTask = async (req, res, next) => {
   }
 };
 
-// Starting one task's timer stops any other running one (`stopped` lists them).
+// Starts the timer, or resumes it if the task was paused today (`resumed`).
+// Any other running timer is paused (`stopped` lists them).
 exports.startTimer = async (req, res, next) => {
   try {
-    const { task, stopped } = await taskService.startTimer(await findTask(req.params.id));
-    res.json({ task: describeTask(task), stopped: stopped.map((t) => ({ _id: t._id, title: t.title })) });
+    const { task, stopped, resumed } = await taskService.startTimer(await findTask(req.params.id));
+    res.json({ task: describeTask(task), stopped: stopped.map((t) => ({ _id: t._id, title: t.title })), resumed });
   } catch (err) {
     next(err);
   }
 };
 
-exports.stopTimer = async (req, res, next) => {
+// Pauses at this exact moment; Start resumes from the same clock.
+exports.pauseTimer = async (req, res, next) => {
   try {
-    const { task, log } = await taskService.stopTimer(await findTask(req.params.id));
+    const { task, log } = await taskService.pauseTimer(await findTask(req.params.id));
     res.json({ task: describeTask(task), log });
   } catch (err) {
     next(err);

@@ -22,21 +22,35 @@ async function transcribeAudio(audioBuffer, filename = 'audio.webm') {
 
   keyManager.recordRequest('groq', 'audio', keyInfo.index);
 
-  const res = await fetch(`${providers.groq.baseURL}/audio/transcriptions`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${keyInfo.key}` },
-    body: form,
-  });
+  const model = config.models[0];
+  const started = Date.now();
+  let res;
+  try {
+    res = await fetch(`${providers.groq.baseURL}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${keyInfo.key}` },
+      body: form,
+    });
+  } catch (err) {
+    keyManager.recordModelResult('groq', 'audio', model, { ok: false, err, ms: Date.now() - started });
+    throw err;
+  }
+  keyManager.recordLimits('groq', 'audio', keyInfo.index, res.headers);
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     console.error(`[transcriptionService] Groq HTTP ${res.status}:`, body);
-    if (res.status === 429) keyManager.markCooldown('groq', 'audio', keyInfo.index);
-    else if (res.status === 401) keyManager.markInvalid('groq', 'audio', keyInfo.index);
-    throw new Error(`Groq transcription failed: ${res.status} ${body}`);
+    const err = Object.assign(new Error(`Groq transcription failed: ${res.status} ${body}`), { status: res.status });
+    if (res.status === 429) keyManager.markCooldown('groq', 'audio', keyInfo.index, err);
+    else if (res.status === 401) keyManager.markInvalid('groq', 'audio', keyInfo.index, err);
+    else keyManager.recordKeyError('groq', 'audio', keyInfo.index, err);
+    keyManager.recordModelResult('groq', 'audio', model, { ok: false, err, ms: Date.now() - started });
+    throw err;
   }
 
   keyManager.markHealthy('groq', 'audio', keyInfo.index);
+  keyManager.recordModelResult('groq', 'audio', model, { ok: true, ms: Date.now() - started });
+  keyManager.recordAnswer('audio', 'groq', model);
   const data = await res.json();
   return data.text;
 }

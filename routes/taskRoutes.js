@@ -10,7 +10,8 @@ router.get('/:id', taskController.getOne);
 router.patch('/:id', taskController.updateTask);
 router.delete('/:id', taskController.deleteTask);
 router.post('/:id/start', taskController.startTimer);
-router.post('/:id/stop', taskController.stopTimer);
+router.post('/:id/pause', taskController.pauseTimer);
+router.post('/:id/stop', taskController.pauseTimer); // the old name, for pages loaded before the rename
 router.post('/:id/complete', taskController.completeTask);
 router.post('/:id/reopen', taskController.reopenTask);
 router.post('/:id/postpone', taskController.postponeTask);

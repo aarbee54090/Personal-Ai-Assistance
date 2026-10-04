@@ -60,6 +60,15 @@ async function executeDelete(pending, sessionId) {
   return { status: 'processed', intent, reply, message: logged };
 }
 
+// "12:34" / "1:05:09" -- a paused timer's exact clock.
+function fmtClock(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
 function fmtMoney(amount) {
   return `Rs ${Number(amount).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 }
@@ -70,7 +79,21 @@ function describeTransaction(t) {
 
 const RECENT_TRANSACTIONS_IN_CONTEXT = 15;
 const NOTES_IN_CONTEXT = 50;
-const NOTE_PREVIEW_CHARS = 200;
+// Notes go to the AI in full, the ones the message is about first, until
+// this many characters; the rest go as a short preview marked as one. The
+// most relevant note gets up to NOTE_MAX_SINGLE_CHARS on its own. Reading a
+// note out ("read my introduction note") doesn't depend on this at all: the
+// AI only names the note and its text comes straight from the database.
+const NOTE_FULL_TEXT_BUDGET = 8000;
+const NOTE_MAX_SINGLE_CHARS = 12000;
+const NOTE_PREVIEW_CHARS = 160;
+// Words that say nothing about which note is meant.
+const NOTE_QUERY_STOPWORDS = new Set([
+  'the', 'and', 'for', 'you', 'your', 'can', 'could', 'would', 'please', 'read', 'reading', 'show', 'tell', 'what',
+  'whats', 'does', 'did', 'say', 'says', 'said', 'full', 'whole', 'entire', 'all', 'note', 'notes', 'about', 'with',
+  'this', 'that', 'from', 'out', 'loud', 'mine', 'have', 'has', 'written', 'wrote', 'yes', 'why', 'not', 'cant',
+  'sairaa', 'saira', 'hello',
+]);
 
 // "daily, every day" / "daily, mon, wed" / "daily, on 2026-10-03" /
 // "weekly, free time" / "weekly, every week".
@@ -86,15 +109,63 @@ function taskLine(task, today, now) {
   const missed = schedule.missedDays(task, today);
   if (missed) flags.push(`missed ${missed} day${missed === 1 ? '' : 's'}`);
   if (task.timerStartedAt) flags.push('timer running now');
+  if (schedule.isPaused(task, now)) flags.push(`timer paused at ${fmtClock(task.sessionSeconds)}`);
   if (schedule.isRepeating(task) && schedule.doneOn(task, today)) flags.push('done today');
   if (schedule.isRepeating(task) && schedule.doneThisWeek(task, today)) flags.push('done this week');
   if (schedule.isPostponed(task, now)) flags.push('postponed');
   return `- ${task.title} (${flags.join('; ')})`;
 }
 
+function queryWords(text) {
+  const words = String(text || '').toLowerCase().normalize('NFKD').replace(/'/g, '').match(/[\p{L}\p{N}]{3,}/gu) || [];
+  return new Set(words.filter((w) => !NOTE_QUERY_STOPWORDS.has(w)));
+}
+
+// "intro" finds "introduction"; "jerseys" finds "jersey".
+function hasWord(set, word) {
+  if (set.has(word)) return true;
+  if (word.length < 4) return false;
+  for (const w of set) if (w.length >= 4 && (w.startsWith(word) || word.startsWith(w))) return true;
+  return false;
+}
+
+// How clearly the message (or, more weakly, the conversation just before
+// it -- "yes, read the full note") points at this note.
+function noteRelevance(note, words, recentWords) {
+  const title = queryWords(note.title);
+  const content = queryWords(note.content);
+  let score = 0;
+  for (const w of words) score += hasWord(title, w) ? 6 : hasWord(content, w) ? 1 : 0;
+  for (const w of recentWords) score += hasWord(title, w) ? 2 : 0;
+  return score;
+}
+
+function summarizeNotes(notes, rawText, recentTexts) {
+  if (!notes.length) return '(no notes)';
+  const words = queryWords(rawText);
+  const recentWords = queryWords(recentTexts.join(' '));
+  const ranked = notes
+    .map((note, i) => ({ note, i, score: noteRelevance(note, words, recentWords) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i);
+  let budget = NOTE_FULL_TEXT_BUDGET;
+  return ranked
+    .map(({ note, score }, rank) => {
+      const text = note.content.trim();
+      if (!text) return `- "${note.title}": (empty)`;
+      const allowance = rank === 0 && score > 0 ? Math.max(budget, NOTE_MAX_SINGLE_CHARS) : budget;
+      if (text.length <= allowance) {
+        budget = Math.max(0, budget - text.length);
+        return `- "${note.title}" (full text):\n${text.replace(/^/gm, '    ')}`;
+      }
+      const flat = text.replace(/\s+/g, ' ');
+      return `- "${note.title}" (preview only, ${text.length} characters in full): ${flat.slice(0, NOTE_PREVIEW_CHARS)}…`;
+    })
+    .join('\n');
+}
+
 // Recent conversation history is scoped to the current session, so
 // switching sessions gives the AI a clean slate for follow-up resolution.
-async function buildContext(sessionId) {
+async function buildContext(sessionId, rawText = '') {
   const now = new Date();
   const today = todayDateString(now);
   const [recentMessages, recentReplies, openTasks, recentlyFinished, summary, notes, recentTransactions, financeMonth, profile, snapshot] =
@@ -132,15 +203,12 @@ async function buildContext(sessionId) {
     : '(nothing left today)';
   const { stats } = summary;
 
-  const notesSummary = notes.length
-    ? notes
-        .map((n) => {
-          const preview = n.content.replace(/\s+/g, ' ').trim();
-          const clipped = preview.length > NOTE_PREVIEW_CHARS ? `${preview.slice(0, NOTE_PREVIEW_CHARS)}…` : preview;
-          return `- "${n.title}": ${clipped || '(empty)'}`;
-        })
-        .join('\n')
-    : '(no notes)';
+  const notesSummary = summarizeNotes(
+    notes,
+    rawText,
+    // Newest first: the last few things said, either way.
+    [...recentMessages.slice(0, 3).map((m) => m.rawText), ...recentReplies.slice(0, 2).map((n) => n.title)]
+  );
 
   // Numbered so the classifier can point at a record ("#2") and code maps
   // the number back to a real id -- the LLM never handles ids directly.
@@ -177,6 +245,19 @@ function findByTitle(items, title) {
   return items.find((t) => t.title.trim().toLowerCase() === normalized) || null;
 }
 
+// For reading a note out, which changes nothing: an exact title, or else
+// the one note whose title contains (or is contained in) the name given.
+function findNoteToRead(notes, title) {
+  const exact = findByTitle(notes, title);
+  if (exact || !title) return exact;
+  const wanted = title.trim().toLowerCase();
+  const loose = notes.filter((n) => {
+    const t = n.title.trim().toLowerCase();
+    return t.includes(wanted) || wanted.includes(t);
+  });
+  return loose.length === 1 ? loose[0] : null;
+}
+
 // Each handler returns { reply, clarify }: clarify=true means nothing was
 // changed yet and the reply is a question (or a delete confirmation prompt).
 
@@ -189,6 +270,15 @@ async function handleNoteIntent(classification, context, sessionId) {
     if (!title) return { clarify: true, reply: 'What should the note say?' };
     const note = await Note.create({ title, content, source: 'chat' });
     return { clarify: false, reply: `Saved a note "${note.title}".` };
+  }
+
+  // Read back word for word from the database -- never the AI's own copy,
+  // which could be cut short or reworded.
+  if (action === 'read') {
+    const note = findNoteToRead(context.notes, classification.noteTitle);
+    if (!note) return { clarify: true, reply: 'Which note should I read?' };
+    const text = note.content.trim();
+    return { clarify: false, reply: text ? `Here's your note "${note.title}":\n\n${text}` : `Your note "${note.title}" is empty.` };
   }
 
   if (!['append', 'replace', 'delete'].includes(action)) {
@@ -386,6 +476,7 @@ function buildTodayReply(summary) {
   const lines = daily.map((t, i) => {
     const notes = [];
     if (t.timerStartedAt) notes.push('timer running');
+    if (t.paused) notes.push('paused');
     if (t.missedDays) notes.push(`missed ${t.missedDays} day${t.missedDays === 1 ? '' : 's'}`);
     return `${i + 1}. ${t.title}${notes.length ? ` (${notes.join(', ')})` : ''}`;
   });
@@ -412,7 +503,7 @@ async function handleIncomingMessage({ rawText, sessionId }) {
     // their mind, or just moved on to something else entirely).
   }
 
-  const context = await buildContext(sessionId);
+  const context = await buildContext(sessionId, rawText);
   const classification = await classifyMessage(rawText, context);
 
   const logged = await Message.create({
@@ -445,11 +536,13 @@ async function handleIncomingMessage({ rawText, sessionId }) {
       }
 
       if (taskStatus === 'in_progress') {
-        const { stopped } = await taskService.startTimer(task);
-        reply = `Started the timer on "${task.title}".${stopped.length ? ` Stopped "${stopped[0].title}".` : ''}`;
+        const { stopped, resumed } = await taskService.startTimer(task);
+        reply = `${resumed ? 'Resumed' : 'Started'} the timer on "${task.title}".${stopped.length ? ` Paused "${stopped[0].title}".` : ''}`;
       } else if (taskStatus === 'stopped') {
-        const { log } = await taskService.stopTimer(task);
-        reply = log ? `Stopped "${task.title}" — ${fmtDuration(log.seconds)} recorded.` : `"${task.title}" doesn't have a timer running.`;
+        const { log } = await taskService.pauseTimer(task);
+        reply = log
+          ? `Paused "${task.title}" at ${fmtClock(task.sessionSeconds)} — say "resume ${task.title}" to carry on.`
+          : `"${task.title}" doesn't have a timer running.`;
       } else if (taskStatus === 'done') {
         if (schedule.isRepeating(task) && schedule.doneOn(task, today) && !task.timerStartedAt) {
           reply = `"${task.title}" is already done today.`;
