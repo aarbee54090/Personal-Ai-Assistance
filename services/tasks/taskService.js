@@ -47,6 +47,11 @@ function taskFields(body, existing = null, now = new Date()) {
     fields.title = title;
   }
   if (body.notes !== undefined) fields.notes = String(body.notes == null ? '' : body.notes).trim().slice(0, MAX_NOTES);
+  if (body.durationMinutes !== undefined || !existing) {
+    const duration = Number(body.durationMinutes ?? 0);
+    if (!Number.isInteger(duration) || duration < 0 || duration > 1440) throw httpError(400, 'Timer duration must be between 0 and 1440 minutes.');
+    fields.durationMinutes = duration;
+  }
 
   const kind = body.kind !== undefined ? body.kind : existing ? existing.kind : 'daily';
   if (!TASK_KINDS.includes(kind)) throw httpError(400, 'A task is either daily or weekly.');

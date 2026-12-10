@@ -26,6 +26,8 @@ const taskSchema = new mongoose.Schema(
   {
     title: { type: String, required: true, trim: true },
     notes: { type: String, default: '' },
+    // Optional per-task countdown target, stored in minutes (0 disables it).
+    durationMinutes: { type: Number, min: 0, max: 1440, default: 0 },
     kind: { type: String, enum: TASK_KINDS, default: 'weekly' },
     repeat: { type: String, enum: ['once', 'everyday', 'weekdays', 'weekly'], default: 'once' },
     days: { type: [String], default: [] },
