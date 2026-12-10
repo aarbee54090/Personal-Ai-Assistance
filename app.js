@@ -16,10 +16,7 @@ const leadRoutes = require('./routes/leadRoutes');
 const contentRoutes = require('./routes/contentRoutes');
 const businessRoutes = require('./routes/businessRoutes');
 const aiRoutes = require('./routes/aiRoutes');
-const authRoutes = require('./routes/authRoutes');
 const errorHandler = require('./middleware/errorHandler');
-const { requireAuth } = require('./middleware/auth');
-const { corsOptions, originCheck, noStore } = require('./middleware/security');
 const env = require('./config/env');
 
 const app = express();
@@ -27,14 +24,7 @@ const app = express();
 if (env.trustProxy) app.set('trust proxy', env.trustProxy);
 app.disable('x-powered-by');
 
-app.use(cors(corsOptions));
-app.use(originCheck);
-app.use('/api', noStore);
-
-// Public: sign in / sign out. Everything else under /api needs a session --
-// checked before any large body is parsed. See docs/phase-1a-auth.md.
-app.use('/api/auth', authRoutes);
-app.use('/api', requireAuth);
+app.use(cors());
 
 // Lead research posts pasted search results / directory pages, which can
 // be well past body-parser's 100 KB default.
@@ -56,6 +46,7 @@ app.use('/api/business', businessRoutes);
 app.use('/api/ai', aiRoutes);
 
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
+app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
 app.use(errorHandler);
 
