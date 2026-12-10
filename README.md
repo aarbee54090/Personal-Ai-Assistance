@@ -12,7 +12,7 @@ enabled — pairs with the separate
 ```
 config/          Environment + DB connection setup
 models/          Task, TimeLog, Message, Notification, Note, Transaction,
-                 Lead, ContentItem, BusinessProfile, News*, User, AuthSession
+                 Lead, ContentItem, BusinessProfile, News*, User
 controllers/     Request handlers, one per resource + the message pipeline
 services/        tasks/ (day rules, timer, conversion of older tasks),
                  classifier, notifications, gts/ (leads, content),
