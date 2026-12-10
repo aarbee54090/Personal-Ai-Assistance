@@ -43,73 +43,28 @@ npm run dev               # http://localhost:5173
 ```
 
 The frontend's dev server (`http://localhost:5173` or `http://127.0.0.1:5173`)
-is allowed by CORS out of the box; nothing to configure locally. You do
-need an account before the app will let you in (see Authentication below).
+can call the backend directly. No account, password, login cookie, or signup
+step is required. The API is intentionally unauthenticated in this version.
 
-## Authentication (Phase 1A)
+## No-auth mode
 
-Every `/api` route needs a signed-in session, except `POST /api/auth/login`
-and `POST /api/auth/logout`. `GET /health` stays public. Design and security
-decisions: `docs/phase-1a-auth.md`.
+All `/api/*` endpoints are accessible without signing in. The frontend opens
+directly into the assistant and checks `GET /api/health` to confirm that the
+backend is available. Existing MongoDB records are left untouched; the old
+auth-related collections and files are simply no longer used by the app.
 
-**How it works.** `POST /api/auth/login { email, password }` checks the
-password (scrypt hash) and creates a server-side session. The browser gets
-it as an **HttpOnly, SameSite=Lax cookie** (Secure in production); the
-database stores only a SHA-256 hash of the token. Sessions last 30 days and
-are extended while in use. `POST /api/auth/logout` deletes the session.
-`GET /api/auth/me` returns `{ user: { _id, email, name } }` or 401. A wrong
-email and a wrong password get the same 401; 10 failed attempts from one IP
-within 15 minutes get 429. State-changing requests from other sites get 403.
+**Important:** this is suitable only for local personal use. If the backend is
+deployed to a public host (for example Render) or exposed to the internet,
+anyone who can reach the API may be able to read, change, or delete your data.
+Do not deploy or expose this no-auth version with real personal data unless
+you accept that risk.
 
-**Create the account** (there is no signup page), from `backend/`, in
-PowerShell, cmd or Windows Terminal, so the password prompt is hidden:
+**Local development.** Run the backend (`npm run dev`) and frontend
+(`npm run dev`) in separate terminals, then open `http://localhost:5173`.
+No account-creation or password-reset script is needed.
 
-```bash
-node scripts/create-user.js --email you@example.com --name "Your Name"
-node scripts/create-user.js --email you@example.com --reset-password   # new password; signs out everywhere
-```
-
-It uses `MONGO_URI` from `.env`. For production, run it locally with
-`MONGO_URI` pointing at the production database. It refuses to create a
-second account. The password (12+ characters) is never taken as an argument;
-piping it in works too (`... < password.txt`).
-
-**Environment variables**
-
-| Variable | Needed | Default | Meaning |
-|---|---|---|---|
-| `NODE_ENV` | production: `production` | – | Turns on Secure cookies, trusting Render's proxy, and the start-up checks below. |
-| `CORS_ORIGINS` | production: yes | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated frontend origins allowed to call the API with cookies. |
-| `SESSION_DAYS` | no | `30` | Session lifetime (sliding). |
-| `COOKIE_SECURE` | no | `true` in production, else `false` | Override only if you know why; production refuses `false`. |
-| `TRUST_PROXY` | no | `1` in production, else `0` | Proxies in front of the app, so rate limiting sees the real client IP. |
-| `TZ` | production: `Asia/Kathmandu` (for now) | – | Stopgap for older code that reads the server's clock (`docs/timezone-locations.md`). |
-
-In production the server **refuses to start** if `CORS_ORIGINS` is missing or
-not https, or if `COOKIE_SECURE=false`. It warns at start-up when no account
-exists yet.
-
-**Local development.** Run the backend (`npm run dev`) and the frontend dev
-server as before, create the account once, then sign in at
-`http://localhost:5173`. The frontend calls `http://<same host>:3000/api`
-with the cookie.
-
-**Production deployment**
-
-1. Render (backend) environment: `NODE_ENV=production`,
-   `CORS_ORIGINS=https://<your-app>.vercel.app`, `TZ=Asia/Kathmandu`,
-   plus the existing `MONGO_URI` and AI keys.
-2. Create the account against the production database (above).
-3. Vercel (frontend): `frontend/vercel.json` forwards `/api/*` to the Render
-   URL, so the browser calls `/api` on the frontend's own domain and the
-   login cookie stays first-party. If the Render URL changes, update it there.
-4. After deploying: sign in, start and stop a task's timer, and try one
-   voice message and one lead research. These go through Vercel's forwarding;
-   see the limits noted in `docs/phase-1a-auth.md`.
-
-**Postman.** Run **Auth → Log in** first (set `email` and `password` in the
-environment). Postman keeps the session cookie for the other requests.
-
+**Production deployment:** authentication is disabled, so the API is public.
+Do not use a public deployment for private data in this mode.
 
 ## What's real vs. a stub
 
