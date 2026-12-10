@@ -16,10 +16,13 @@ function deriveTitle(title, content) {
 
 exports.createNote = async (req, res, next) => {
   try {
-    const { title, content, pinned } = req.body;
+    const { title, content, pinned, category } = req.body;
+    const allowedCategories = ['business', 'personal', 'ideas', 'finance', 'general'];
+    const noteCategory = category || 'general';
+    if (!allowedCategories.includes(noteCategory)) return res.status(400).json({ error: 'Choose a valid note folder.' });
     const finalTitle = deriveTitle(title, content);
     if (!finalTitle) return res.status(400).json({ error: 'title or content is required' });
-    const note = await Note.create({ title: finalTitle, content: content || '', pinned: !!pinned });
+    const note = await Note.create({ title: finalTitle, content: content || '', pinned: !!pinned, category: noteCategory });
     res.status(201).json(note);
   } catch (err) {
     next(err);
@@ -63,6 +66,11 @@ exports.updateNote = async (req, res, next) => {
     }
     if (req.body.content !== undefined) update.content = String(req.body.content);
     if (req.body.pinned !== undefined) update.pinned = !!req.body.pinned;
+    if (req.body.category !== undefined) {
+      const allowedCategories = ['business', 'personal', 'ideas', 'finance', 'general'];
+      if (!allowedCategories.includes(req.body.category)) return res.status(400).json({ error: 'Choose a valid note folder.' });
+      update.category = req.body.category;
+    }
 
     const note = await Note.findByIdAndUpdate(req.params.id, update, { new: true });
     if (!note) return res.status(404).json({ error: 'Note not found' });

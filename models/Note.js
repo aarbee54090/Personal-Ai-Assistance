@@ -7,6 +7,7 @@ const noteSchema = new mongoose.Schema(
   {
     title: { type: String, required: true, trim: true },
     content: { type: String, default: '' },
+    category: { type: String, enum: ['business', 'personal', 'ideas', 'finance', 'general'], default: 'general', index: true },
     pinned: { type: Boolean, default: false },
     source: { type: String, enum: ['manual', 'chat'], default: 'manual' },
   },
